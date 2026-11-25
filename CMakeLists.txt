@@ -112,6 +112,10 @@ install(PROGRAMS scripts/regulator_tuning.py
 install(PROGRAMS scripts/power_monitor.py
     DESTINATION lib/${PROJECT_NAME} RENAME pc_power_monitor)
 install(FILES README.md DESTINATION share/${PROJECT_NAME})
+install(PROGRAMS scripts/clothoid_reverse_controller.py
+    DESTINATION lib/${PROJECT_NAME} RENAME clothoid_reverse_controller)
+install(FILES scripts/clothoid_planner.py
+    DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
     find_package(ament_cmake_pytest REQUIRED)
