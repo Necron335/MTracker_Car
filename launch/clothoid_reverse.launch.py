@@ -1,4 +1,4 @@
-"""Launch MTracker in raw-servo mode with the forward-clothoid controller.
+"""Launch MTracker in raw-servo mode with the reverse-clothoid controller.
 
 The controller publishes CarRawCommand on /calibration/raw_command. Physical
 speed is limited to 0.10 m/s by the driver's calibration_raw safety gate.
@@ -43,10 +43,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "constant_speed_mps",
             default_value="0.05",
-            description="Constant forward speed in m/s",
+            description="Positive reverse speed magnitude in m/s",
         ),
         DeclareLaunchArgument("d0", default_value="0.40"),
-        DeclareLaunchArgument("max_run_time_s", default_value="180.0"),
+        DeclareLaunchArgument("max_run_time_s", default_value="300.0"),
         DeclareLaunchArgument("cross_track_gain", default_value="0.20"),
         DeclareLaunchArgument("heading_gain", default_value="0.80"),
         DeclareLaunchArgument("steering_speed_softening_mps", default_value="0.08"),

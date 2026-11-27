@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate a forward-driving two-sequence clothoid for MTracker Car.
+"""Generate a reverse-driving two-sequence clothoid for MTracker Car.
 
-The path parameter s increases in the direction of forward vehicle travel.
-The vehicle heading is tangent to the path. Curvature is converted to the
-physical virtual-front-wheel Ackermann steering angle using
+The path parameter s increases in the direction of physical reverse travel.
+The vehicle body heading remains opposite to the path travel tangent. Curvature
+is converted to the physical virtual-front-wheel steering angle using
 
-delta = atan(wheelbase * curvature).
+delta = -atan(wheelbase * curvature).
 
 All distances are metres, speeds are m/s, and angles are radians unless a
 parameter name explicitly says degrees.
@@ -69,11 +69,12 @@ def _append_clothoid_sequence(
 
 
 def build_plan(p: Dict[str, float]) -> Dict[str, np.ndarray | float]:
-    """Build a forward path and a constant positive speed reference.
+    """Build a reverse path and a constant negative speed reference.
 
-    The geometry is composed of an initial straight section, followed by two
-    clothoid/arc/clothoid sequences. ``turnSign`` is +1 for a left turn and -1
-    for a right turn in the odometry coordinate convention.
+    ``theta`` is the vehicle BODY yaw, not the reverse travel tangent. The
+    position therefore integrates opposite to the body heading while s grows.
+    ``turnSign`` describes curvature when looking along the reverse travel
+    direction: +1 is a left bend and -1 is a right bend.
     """
     required = (
         "wheelbase",
@@ -134,7 +135,7 @@ def build_plan(p: Dict[str, float]) -> Dict[str, np.ndarray | float]:
     if sign1 not in (-1, 1) or sign2 not in (-1, 1):
         raise ValueError("turnSign1 and turnSign2 must be -1 or +1")
     if constant_speed <= 0.0:
-        raise ValueError("constant_speed_mps must be positive for forward motion")
+        raise ValueError("constant_speed_mps must be a positive speed magnitude")
 
     minimum_allowed_radius = wheelbase / math.tan(delta_max)
     if radius1 + 1e-12 < minimum_allowed_radius:
@@ -172,7 +173,8 @@ def build_plan(p: Dict[str, float]) -> Dict[str, np.ndarray | float]:
     if len(s) < 3 or np.any(np.diff(s) <= 0.0):
         raise ValueError("Generated path sampling is invalid")
 
-    # Integrate the forward bicycle-model path using midpoint integration.
+    # Integrate the reverse bicycle-model path using midpoint integration.
+    # s increases along the actual reverse displacement, opposite to body yaw.
     theta = np.empty_like(s)
     x = np.empty_like(s)
     y = np.empty_like(s)
@@ -184,17 +186,19 @@ def build_plan(p: Dict[str, float]) -> Dict[str, np.ndarray | float]:
         dtheta = 0.5 * (kappa[i] + kappa[i + 1]) * step
         theta[i + 1] = theta[i] + dtheta
         theta_mid = theta[i] + 0.5 * dtheta
-        x[i + 1] = x[i] + step * math.cos(theta_mid)
-        y[i + 1] = y[i] + step * math.sin(theta_mid)
+        x[i + 1] = x[i] - step * math.cos(theta_mid)
+        y[i + 1] = y[i] - step * math.sin(theta_mid)
 
-    # Forward Ackermann kinematics: yaw_dot = v/L * tan(delta).
-    delta = np.arctan(wheelbase * kappa)
+    # Reverse Ackermann kinematics: v < 0 and yaw_dot = v/L * tan(delta).
+    # Therefore d(yaw)/ds = -tan(delta)/L = kappa.
+    delta = -np.arctan(wheelbase * kappa)
     max_delta_deg = math.degrees(float(np.max(np.abs(delta))))
     if max_delta_deg > delta_max_deg + 1e-7:
         raise ValueError("Generated path exceeds delta_max_deg")
 
-    # Retain a speed array for diagnostics/tests, but it is constant over s.
-    speed_profile = np.full_like(s, constant_speed, dtype=float)
+    # Signed profile: negative means reverse. The launch parameter remains a
+    # positive magnitude so callers do not need to type a negative value.
+    speed_profile = np.full_like(s, -constant_speed, dtype=float)
     delta_ds = np.gradient(delta, s)
 
     return {
@@ -219,7 +223,7 @@ def wrap_angle(angle: float) -> float:
 
 
 def transform_plan_to_pose(plan: Dict[str, np.ndarray | float], pose):
-    """Place the planned path start at the current odometry pose and yaw."""
+    """Place the planned start at the current pose; theta is body yaw."""
     px, py, yaw = (float(value) for value in pose)
     x = plan["x"]
     y = plan["y"]
@@ -250,7 +254,7 @@ def project_pose_to_path(
     search_back: int = 4,
     search_ahead: int = 80,
 ):
-    """Project a pose onto a local path window; forward progress raises s."""
+    """Project onto a local path window; reverse travel progress raises s."""
     n = len(path_s)
     if n < 2:
         raise ValueError("Path needs at least two points")

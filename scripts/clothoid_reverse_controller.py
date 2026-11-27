@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Run a forward clothoid through the MTracker raw calibration interface.
+"""Run a reverse clothoid through the MTracker raw calibration interface.
 
 The node publishes mtrackercar/msg/CarRawCommand on /calibration/raw_command:
-  rear_velocity_rad_s = forward path speed [m/s] / wheel radius [m]
+  rear_velocity_rad_s = negative reverse speed magnitude [m/s] / wheel radius [m]
   raw_servo           = physical steering angle mapped to the measured,
                         asymmetric normalized servo range
 
@@ -33,8 +33,8 @@ from clothoid_planner import (
 )
 
 
-class ClothoidForwardController(Node):
-    """Forward clothoid controller with raw-command conversion and odom safety."""
+class ClothoidReverseController(Node):
+    """Reverse clothoid tracker with raw-command conversion and odom safety."""
 
     def __init__(self):
         super().__init__("clothoid_reverse_controller")
@@ -92,7 +92,7 @@ class ClothoidForwardController(Node):
             "endpoint_tolerance_m": 0.01,
             "no_progress_timeout_s": 3.0,
             # 6.4 m at 0.05 m/s takes about 128 s; allow margin.
-            "max_run_time_s": 180.0,
+            "max_run_time_s": 300.0,
             "finish_stop_timeout_s": 3.0,
         }
 
@@ -120,7 +120,7 @@ class ClothoidForwardController(Node):
         )
 
         if self.constant_speed <= 0.0:
-            raise ValueError("constant_speed_mps must be positive (forward motion)")
+            raise ValueError("constant_speed_mps must be a positive reverse speed magnitude")
         if self.wheel_radius <= 0.0 or not math.isfinite(self.wheel_radius):
             raise ValueError("wheel_radius must be finite and positive")
         if not 0.0 < self.max_raw_speed <= 0.10:
@@ -155,11 +155,11 @@ class ClothoidForwardController(Node):
         speed_profile = np.asarray(self.plan["v"], dtype=float)
         if not np.all(np.isfinite(speed_profile)):
             raise ValueError("Planner produced a nonfinite speed profile")
-        if np.any(speed_profile < -1e-9):
-            raise ValueError("This forward controller requires a nonnegative speed profile")
-        if np.any(speed_profile > self.max_raw_speed + 1e-9):
+        if np.any(speed_profile > 1e-9):
+            raise ValueError("Reverse planner must provide a nonpositive speed profile")
+        if np.any(np.abs(speed_profile) > self.max_raw_speed + 1e-9):
             raise ValueError(
-                "Clothoid speed profile exceeds max_raw_speed_mps; "
+                "Reverse clothoid speed magnitude exceeds max_raw_speed_mps; "
                 "calibration_raw is limited to 0.10 m/s by the driver"
             )
         if np.max(np.abs(np.asarray(self.plan["delta"], dtype=float))) > self.max_steering_angle + 1e-6:
@@ -207,12 +207,12 @@ class ClothoidForwardController(Node):
         self.timer = self.create_timer(1.0 / command_rate, self._update)
 
         self._status(
-            f"Forward plan prepared: length={self.path_length:.3f} m, "
-            f"constant speed={self.constant_speed:.3f} m/s "
-            f"({self.constant_speed / self.wheel_radius:.3f} rad/s at the rear wheel), "
+            f"Reverse plan prepared: length={self.path_length:.3f} m, "
+            f"speed={-self.constant_speed:.3f} m/s "
+            f"({-self.constant_speed / self.wheel_radius:.3f} rad/s at the rear wheel), "
             f"max steering={self.plan['max_delta_deg']:.2f} deg. "
             "Commands use /calibration/raw_command; the first straight segment "
-            "commands raw_servo=0. Feedback tracking is enabled."
+            "commands raw_servo=0. Reverse feedback tracking is enabled."
         )
         self.get_logger().info(
             f"Waiting for /start. Motion enabled={self.enabled}. "
@@ -253,6 +253,8 @@ class ClothoidForwardController(Node):
                 f"Requested speed must be finite and <= {self.max_raw_speed:.3f} m/s"
             )
 
+        # The signed speed from the reverse planner is negative. Do not take
+        # abs() here: the sign is what selects reverse motor rotation.
         rear_velocity_rad_s = speed / self.wheel_radius
         raw_servo = self._steering_to_raw_servo(steering_rad)
 
@@ -340,9 +342,9 @@ class ClothoidForwardController(Node):
             if self.phase == "running":
                 if abs(speed) > float(self.params["max_measured_speed_mps"]):
                     raise ValueError("Measured vehicle speed exceeded safety limit")
-                if speed < -0.03:
+                if speed > 0.03:
                     raise ValueError(
-                        "Robot is moving backward while forward motion was requested"
+                        "Robot is moving forward while reverse motion was requested"
                     )
         except ValueError as exc:
             self.odom_received_at = 0.0
@@ -363,10 +365,10 @@ class ClothoidForwardController(Node):
         if self.total_odom_distance > self.path_length + 0.20:
             raise ValueError("Odometry travel exceeded planned path length")
 
-        # Forward motion must have a nonnegative component along body x.
+        # Reverse displacement must have a negative component along body x.
         signed_longitudinal = dx * math.cos(previous_yaw) + dy * math.sin(previous_yaw)
-        if step > 0.004 and signed_longitudinal < -0.012:
-            raise ValueError("Unexpected backward displacement during forward run")
+        if step > 0.004 and signed_longitudinal > 0.012:
+            raise ValueError("Unexpected forward displacement during reverse run")
 
         projected_s, cross_track, segment = project_pose_to_path(
             x,
@@ -384,7 +386,7 @@ class ClothoidForwardController(Node):
                 f"Cross-track error {cross_track:.3f} m exceeds the configured limit"
             )
         if projected_s < self.current_s - 0.025:
-            raise ValueError("Path projection moved opposite to the planned forward direction")
+            raise ValueError("Path projection moved opposite to the planned reverse direction")
         if projected_s - self.current_s > 0.20:
             raise ValueError("Path progress jumped unexpectedly")
 
@@ -393,9 +395,10 @@ class ClothoidForwardController(Node):
             self.last_progress_at = time.monotonic()
         self.segment_index = segment
 
-        # Signed cross-track error: positive means the robot is LEFT of the
-        # path tangent. A forward vehicle must steer RIGHT (negative delta)
-        # to remove that error; this sign is applied in _reference_command().
+        # Signed cross-track error is measured relative to the reverse travel
+        # tangent. Positive means the robot is left of that tangent. Because
+        # the vehicle is reversing, the required steering correction sign is
+        # opposite to forward tracking (see _reference_command()).
         self.signed_cross_track_error = self._signed_cross_track_from_segment(
             x, y, segment
         )
@@ -488,8 +491,8 @@ class ClothoidForwardController(Node):
 
             response.success = True
             response.message = (
-                f"Forward clothoid run started; length={self.path_length:.2f} m, "
-                f"constant speed={self.constant_speed:.2f} m/s"
+                f"Reverse clothoid run started; length={self.path_length:.2f} m, "
+                f"speed={-self.constant_speed:.2f} m/s"
             )
             self._status(response.message)
         except ValueError as exc:
@@ -566,10 +569,11 @@ class ClothoidForwardController(Node):
         )
         heading_correction = float(self.params["heading_gain"]) * heading_error
 
-        # Positive lateral error means robot is left of the path, hence the
-        # negative sign on cross-track correction for forward motion.
+        # Reverse kinematics invert BOTH feedback signs compared with forward
+        # travel: positive heading error needs negative delta, while positive
+        # left-of-reverse-path error needs positive delta.
         steering_unlimited = (
-            steering_ff + heading_correction - cross_track_correction
+            steering_ff - heading_correction + cross_track_correction
         )
         steering_limit = min(
             self.max_steering_angle,
@@ -599,7 +603,7 @@ class ClothoidForwardController(Node):
                 if now - self.run_started_at > float(self.params["max_run_time_s"]):
                     raise ValueError("Maximum run time reached")
                 if now - self.last_progress_at > float(self.params["no_progress_timeout_s"]):
-                    raise ValueError("No measurable odometry progress; stopping the forward run")
+                    raise ValueError("No measurable odometry progress; stopping the reverse run")
 
                 if self.path_length - self.current_s <= float(
                     self.params["endpoint_tolerance_m"]
@@ -646,7 +650,7 @@ class ClothoidForwardController(Node):
                 elif now - self.stopped_stable_since >= 0.25:
                     self.phase = "completed"
                     self._status(
-                        "Forward clothoid completed; "
+                        "Reverse clothoid completed; "
                         f"odometry distance={self.total_odom_distance:.3f} m"
                     )
             else:
@@ -688,7 +692,7 @@ def main(args=None):
     rclpy.init(args=args)
     node = None
     try:
-        node = ClothoidForwardController()
+        node = ClothoidReverseController()
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
