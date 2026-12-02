@@ -46,19 +46,18 @@ class ClothoidReverseController(Node):
             "wheelbase": 0.190,
             "delta_max_deg": 14.9,
             # Path geometry.
-            "d0": 0.40,
-            "Rmin1": 3.0,
-            "Lmin1": 1.0,
-            "Larc1": 1.0,
-            "turnSign1": 1,
-            "Rmin2": 3.0,
-            "Lmin2": 1.0,
-            "Larc2": 1.0,
-            "turnSign2": -1,
+            # Geometria wyznaczana automatycznie z punktu koncowego.
+            # xf/yf sa wspolrzednymi wzglednymi w ukladzie odniesienia MATLAB.
             "ds": 0.01,
             "x0": 0.0,
             "y0": 0.0,
+            "xf": 2.5,
+            "yf": 2.0,
+            # Kierunek stycznej trajektorii w ukladzie odniesienia MATLAB [rad].
+            # Nadwozie jedzie tylem, wiec jego yaw = theta0 + pi.
             "theta0": 0.0,
+            # Larc/Lmin. 1.0 oznacza Larc=Lmin.
+            "arcRatio": 1.0,
             # Raw hardware command and conversion parameters.
             "topic_raw_command": "/calibration/raw_command",
             "wheel_radius": 0.033,
@@ -207,12 +206,15 @@ class ClothoidReverseController(Node):
         self.timer = self.create_timer(1.0 / command_rate, self._update)
 
         self._status(
-            f"Reverse plan prepared: length={self.path_length:.3f} m, "
-            f"speed={-self.constant_speed:.3f} m/s "
-            f"({-self.constant_speed / self.wheel_radius:.3f} rad/s at the rear wheel), "
+            f"Reverse double-clothoid prepared: endpoint=({self.plan['end_x']:.3f}, "
+            f"{self.plan['end_y']:.3f}) m, "
+            f"Rmin={self.plan['Rmin']:.4f} m, Lmin={self.plan['Lmin']:.4f} m, "
+            f"Larc={self.plan['Larc']:.4f} m, "
+            f"turn signs=({self.plan['turnSign1']:+d}, {self.plan['turnSign2']:+d}), "
+            f"length={self.path_length:.3f} m, "
+            f"speed={-self.constant_speed:.3f} m/s, "
             f"max steering={self.plan['max_delta_deg']:.2f} deg. "
-            "Commands use /calibration/raw_command; the first straight segment "
-            "commands raw_servo=0. Reverse feedback tracking is enabled."
+            "Commands use /calibration/raw_command; motion starts only via /start."
         )
         self.get_logger().info(
             f"Waiting for /start. Motion enabled={self.enabled}. "

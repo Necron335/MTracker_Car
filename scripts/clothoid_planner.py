@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
-"""Generate a reverse-driving two-sequence clothoid for MTracker Car.
+"""Generate a reverse-driving double-clothoid path from its endpoints.
 
-The path parameter s increases in the direction of physical reverse travel.
-The vehicle body heading remains opposite to the path travel tangent. Curvature
-is converted to the physical virtual-front-wheel steering angle using
+The geometric construction follows the supplied MATLAB implementation:
 
-delta = -atan(wheelbase * curvature).
+    clothoid -> circular arc -> clothoid ->
+    clothoid -> circular arc -> clothoid
 
-All distances are metres, speeds are m/s, and angles are radians unless a
-parameter name explicitly says degrees.
+The parameters Rmin, Lmin and Larc are solved from (x0, y0), (xf, yf),
+initial path tangent theta0 and arcRatio.  They are no longer entered manually.
+
+Coordinate convention
+---------------------
+The endpoint coordinates and theta0 use the MATLAB path-reference frame:
++X points along the direction in which the geometric path is parameterized.
+The vehicle itself drives in reverse, so its body yaw is the path tangent + pi.
+At runtime transform_plan_to_pose() aligns this template with measured odometry.
+The target (xf, yf) is therefore relative to the template start, not an absolute
+map/odom coordinate.
+
+All lengths are metres, speed is m/s and angles are radians unless a parameter
+name explicitly says degrees.
 """
 
 from __future__ import annotations
@@ -19,201 +30,229 @@ from typing import Dict
 import numpy as np
 
 
-def _append_piece(s_values, k_values, length: float, ds: float, curvature_fn) -> None:
-    """Append a curvature-defined piece, omitting its duplicate first sample."""
-    if length <= 1e-12:
-        return
+def _fresnel_cs_numeric(u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Numerically evaluate MATLAB's Fresnel C(u), S(u) integrals.
 
-    count = max(1, int(math.ceil(length / ds)))
-    local_s = np.linspace(0.0, length, count + 1)
-    local_k = np.asarray(curvature_fn(local_s), dtype=float)
+    This mirrors the MATLAB helper that samples the integrands on a dense
+    uniform grid and integrates them with the trapezoidal rule.  np.interp is
+    used instead of MATLAB's pchip; with the same dense grid the difference is
+    negligible relative to the trajectory sampling distance.
+    """
+    values = np.asarray(u, dtype=float)
+    original_shape = values.shape
+    if values.size == 0:
+        return np.zeros(original_shape), np.zeros(original_shape)
+    if np.any(~np.isfinite(values)) or np.any(values < 0.0):
+        raise ValueError("Fresnel arguments must be finite and nonnegative")
 
-    s0 = float(s_values[-1])
-    s_values.extend((s0 + local_s[1:]).tolist())
-    k_values.extend(local_k[1:].tolist())
+    u_max = float(np.max(values))
+    if u_max <= 0.0:
+        return np.zeros(original_shape), np.zeros(original_shape)
+
+    n_grid = max(10001, int(math.ceil(20000.0 * u_max)) + 1)
+    grid = np.linspace(0.0, u_max, n_grid)
+    phase = 0.5 * math.pi * grid * grid
+    delta = np.diff(grid)
+
+    c_grid = np.empty(n_grid, dtype=float)
+    s_grid = np.empty(n_grid, dtype=float)
+    c_grid[0] = 0.0
+    s_grid[0] = 0.0
+    c_grid[1:] = np.cumsum(
+        0.5 * (np.cos(phase[:-1]) + np.cos(phase[1:])) * delta
+    )
+    s_grid[1:] = np.cumsum(
+        0.5 * (np.sin(phase[:-1]) + np.sin(phase[1:])) * delta
+    )
+
+    c_values = np.interp(values.ravel(), grid, c_grid).reshape(original_shape)
+    s_values = np.interp(values.ravel(), grid, s_grid).reshape(original_shape)
+    return c_values, s_values
 
 
-def _append_clothoid_sequence(
-    s_values,
-    k_values,
+def _clothoid_sequence(
+    x_start: float,
+    y_start: float,
+    theta_start: float,
     radius: float,
     clothoid_length: float,
     arc_length: float,
     turn_sign: int,
     ds: float,
-) -> None:
-    """Append clothoid ramp-up, circular arc and clothoid ramp-down."""
-    curvature_rate = float(turn_sign) / (float(radius) * float(clothoid_length))
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Generate one clothoid/arc/clothoid sequence using MATLAB equations.
 
-    _append_piece(
-        s_values,
-        k_values,
-        clothoid_length,
-        ds,
-        lambda local_s: curvature_rate * local_s,
-    )
-    _append_piece(
-        s_values,
-        k_values,
-        arc_length,
-        ds,
-        lambda local_s: np.full_like(local_s, float(turn_sign) / float(radius)),
-    )
-    _append_piece(
-        s_values,
-        k_values,
-        clothoid_length,
-        ds,
-        lambda local_s: curvature_rate * (float(clothoid_length) - local_s),
-    )
-
-
-def build_plan(p: Dict[str, float]) -> Dict[str, np.ndarray | float]:
-    """Build a reverse path and a constant negative speed reference.
-
-    ``theta`` is the vehicle BODY yaw, not the reverse travel tangent. The
-    position therefore integrates opposite to the body heading while s grows.
-    ``turnSign`` describes curvature when looking along the reverse travel
-    direction: +1 is a left bend and -1 is a right bend.
+    Curvature changes 0 -> turn_sign/radius -> 0.  theta_start and the
+    returned theta are path-tangent angles, not vehicle body yaw angles.
     """
-    required = (
-        "wheelbase",
-        "delta_max_deg",
-        "d0",
-        "Rmin1",
-        "Lmin1",
-        "Larc1",
-        "turnSign1",
-        "Rmin2",
-        "Lmin2",
-        "Larc2",
-        "turnSign2",
-        "ds",
-        "x0",
-        "y0",
-        "theta0",
-        "constant_speed_mps",
+    if not math.isfinite(radius) or radius <= 0.0:
+        raise ValueError("radius must be finite and positive for a clothoid sequence")
+    if not math.isfinite(clothoid_length) or clothoid_length <= 0.0:
+        raise ValueError("clothoid_length must be finite and positive")
+    if not math.isfinite(arc_length) or arc_length < 0.0:
+        raise ValueError("arc_length must be finite and nonnegative")
+    if turn_sign not in (-1, 1):
+        raise ValueError("turn_sign must be -1 or +1")
+    if not math.isfinite(ds) or ds <= 0.0:
+        raise ValueError("ds must be finite and positive")
+
+    a_min = math.sqrt(radius * clothoid_length)
+    scale = a_min * math.sqrt(math.pi)
+
+    # First clothoid: curvature 0 -> turn_sign/radius.
+    n1 = max(2, int(math.ceil(clothoid_length / ds)))
+    s1 = np.linspace(0.0, clothoid_length, n1 + 1)
+    c1, f1 = _fresnel_cs_numeric(s1 / scale)
+    p1 = scale * (c1 + 1j * float(turn_sign) * f1)
+    theta1 = float(turn_sign) * s1**2 / (2.0 * a_min**2)
+    kappa1 = float(turn_sign) * s1 / (radius * clothoid_length)
+
+    # Circular arc: constant curvature turn_sign/radius.
+    if arc_length > 0.0:
+        n_arc = max(2, int(math.ceil(arc_length / ds)))
+        s_arc = np.linspace(0.0, arc_length, n_arc + 1)
+    else:
+        s_arc = np.array([0.0], dtype=float)
+    phi_arc = s_arc / radius
+    p_arc_local = radius * np.sin(phi_arc) + (
+        1j * float(turn_sign) * radius * (1.0 - np.cos(phi_arc))
     )
-    missing = [name for name in required if name not in p]
-    if missing:
-        raise ValueError("Missing planner parameters: " + ", ".join(missing))
+    p2 = p1[-1] + np.exp(1j * theta1[-1]) * p_arc_local
+    theta2 = theta1[-1] + float(turn_sign) * phi_arc
+    kappa_arc = float(turn_sign) / radius * np.ones_like(s_arc)
 
-    numeric_names = [name for name in required if name not in ("turnSign1", "turnSign2")]
-    for name in numeric_names:
-        if not math.isfinite(float(p[name])):
-            raise ValueError(f"Planner parameter {name} must be finite")
+    # Second clothoid: curvature turn_sign/radius -> 0.
+    n3 = max(2, int(math.ceil(clothoid_length / ds)))
+    s3 = np.linspace(0.0, clothoid_length, n3 + 1)
+    s_back = clothoid_length - s3
+    c_back, f_back = _fresnel_cs_numeric(s_back / scale)
+    p_back = scale * (c_back + 1j * float(turn_sign) * f_back)
+    total_rotation_before_exit = (
+        2.0 * theta1[-1] + float(turn_sign) * arc_length / radius
+    )
+    p_exit = np.exp(1j * total_rotation_before_exit) * np.conj(p1[-1] - p_back)
+    p3 = p2[-1] + p_exit
+    theta3 = (
+        float(turn_sign) * (clothoid_length / radius + arc_length / radius)
+        - float(turn_sign) * s_back**2 / (2.0 * a_min**2)
+    )
+    kappa3 = float(turn_sign) * s_back / (radius * clothoid_length)
 
-    wheelbase = float(p["wheelbase"])
-    delta_max_deg = float(p["delta_max_deg"])
-    delta_max = math.radians(delta_max_deg)
-    d0 = float(p["d0"])
-    ds = float(p["ds"])
-    radius1 = float(p["Rmin1"])
-    radius2 = float(p["Rmin2"])
-    clothoid1 = float(p["Lmin1"])
-    clothoid2 = float(p["Lmin2"])
-    arc1 = float(p["Larc1"])
-    arc2 = float(p["Larc2"])
-    sign1 = int(p["turnSign1"])
-    sign2 = int(p["turnSign2"])
-    constant_speed = float(p["constant_speed_mps"])
+    # Join segments without repeating boundary samples.
+    p_local = np.concatenate((p1, p2[1:], p3[1:]))
+    theta_local = np.concatenate((theta1, theta2[1:], theta3[1:]))
+    kappa_local = np.concatenate((kappa1, kappa_arc[1:], kappa3[1:]))
+    s_local = np.concatenate(
+        (s1, clothoid_length + s_arc[1:], clothoid_length + arc_length + s3[1:])
+    )
 
-    if wheelbase <= 0.0:
-        raise ValueError("wheelbase must be positive")
-    if not 0.0 < delta_max_deg < 45.0:
-        raise ValueError("delta_max_deg must be between 0 and 45 degrees")
-    if ds <= 0.0:
-        raise ValueError("ds must be positive")
-    if d0 < 0.0:
-        raise ValueError("d0 must be nonnegative")
-    if radius1 <= 0.0 or radius2 <= 0.0:
-        raise ValueError("Rmin1 and Rmin2 must be positive")
-    if clothoid1 <= 0.0 or clothoid2 <= 0.0:
-        raise ValueError("Lmin1 and Lmin2 must be positive")
-    if arc1 < 0.0 or arc2 < 0.0:
-        raise ValueError("Larc1 and Larc2 must be nonnegative")
-    if sign1 not in (-1, 1) or sign2 not in (-1, 1):
-        raise ValueError("turnSign1 and turnSign2 must be -1 or +1")
-    if constant_speed <= 0.0:
-        raise ValueError("constant_speed_mps must be a positive speed magnitude")
+    p_global = (complex(x_start, y_start) + np.exp(1j * theta_start) * p_local)
+    return (
+        p_global.real,
+        p_global.imag,
+        theta_start + theta_local,
+        kappa_local,
+        s_local,
+    )
 
-    minimum_allowed_radius = wheelbase / math.tan(delta_max)
-    if radius1 + 1e-12 < minimum_allowed_radius:
+
+def calculate_double_clothoid_params(
+    start_point: tuple[float, float],
+    end_point: tuple[float, float],
+    theta0: float,
+    arc_ratio: float,
+) -> Dict[str, float | int]:
+    """Solve the symmetric double-clothoid parameters from two endpoints.
+
+    This is the Python equivalent of MATLAB's
+    calculateDoubleClothoidParams().  It uses a normalized sequence
+    (Lmin=1, Larc=arc_ratio) to obtain the scale, then scales Rmin, Lmin and
+    Larc so that the generated endpoint coincides with end_point.
+    """
+    if len(start_point) != 2 or len(end_point) != 2:
+        raise ValueError("start_point and end_point must be [x, y] pairs")
+    values = (*start_point, *end_point, theta0, arc_ratio)
+    if not all(math.isfinite(float(value)) for value in values):
+        raise ValueError("Endpoint coordinates, theta0 and arc_ratio must be finite")
+    if arc_ratio <= 0.0:
+        raise ValueError("arcRatio must be positive")
+
+    x0, y0 = (float(value) for value in start_point)
+    xf, yf = (float(value) for value in end_point)
+    dx = xf - x0
+    dy = yf - y0
+
+    # Endpoint vector in the local frame whose +X axis is theta0.
+    x_local = math.cos(theta0) * dx + math.sin(theta0) * dy
+    y_local = -math.sin(theta0) * dx + math.cos(theta0) * dy
+    distance = math.hypot(x_local, y_local)
+    if distance <= 1e-9:
+        raise ValueError("Start and end points must be different")
+    if x_local <= 0.0:
         raise ValueError(
-            "Rmin1 is too small for delta_max_deg; minimum radius is "
-            f"{minimum_allowed_radius:.4f} m"
+            "The endpoint must lie in front of the start along the MATLAB "
+            "path-tangent direction theta0 (x_local must be > 0)."
         )
-    if radius2 + 1e-12 < minimum_allowed_radius:
+
+    alpha_local = math.atan2(y_local, x_local)
+    max_endpoint_angle = math.radians(45.0)
+    if abs(alpha_local) > max_endpoint_angle + 1e-10:
         raise ValueError(
-            "Rmin2 is too small for delta_max_deg; minimum radius is "
-            f"{minimum_allowed_radius:.4f} m"
+            "The endpoint angle relative to theta0 is "
+            f"{math.degrees(alpha_local):.2f} deg; this symmetric construction "
+            "supports only +/-45 deg. Change theta0 or choose another path family."
         )
 
-    s_values = [0.0]
-    k_values = [0.0]
+    turn_sign1 = 1 if y_local >= 0.0 else -1
+    turn_sign2 = -turn_sign1
 
-    # Straight lead-in. It guarantees zero steering at the beginning.
-    _append_piece(
-        s_values,
-        k_values,
-        d0,
-        ds,
-        lambda local_s: np.zeros_like(local_s),
+    # Same straight-line special case as the MATLAB script.
+    if abs(alpha_local) < 1e-10:
+        return {
+            "Rmin": math.inf,
+            "Lmin": distance / (2.0 * (2.0 + arc_ratio)),
+            "Larc": arc_ratio * distance / (2.0 * (2.0 + arc_ratio)),
+            "turnSign1": turn_sign1,
+            "turnSign2": turn_sign2,
+            "alphaLocal": alpha_local,
+            "distance": distance,
+            "xLocal": x_local,
+            "yLocal": y_local,
+        }
+
+    # q = Lmin/Rmin, derived from the endpoint bearing.
+    q = 2.0 * abs(alpha_local) / (1.0 + arc_ratio)
+    radius_normalized = 1.0 / q
+    ds_normalized = 0.005  # same normalized sampling step as MATLAB
+
+    xn1, yn1, theta1, _, _ = _clothoid_sequence(
+        0.0, 0.0, 0.0, radius_normalized, 1.0, arc_ratio,
+        turn_sign1, ds_normalized,
+    )
+    xn2, yn2, _, _, _ = _clothoid_sequence(
+        float(xn1[-1]), float(yn1[-1]), float(theta1[-1]),
+        radius_normalized, 1.0, arc_ratio, turn_sign2, ds_normalized,
     )
 
-    _append_clothoid_sequence(
-        s_values, k_values, radius1, clothoid1, arc1, sign1, ds
-    )
-    _append_clothoid_sequence(
-        s_values, k_values, radius2, clothoid2, arc2, sign2, ds
-    )
+    normalized_length = math.hypot(float(xn2[-1]), float(yn2[-1]))
+    if not math.isfinite(normalized_length) or normalized_length <= 1e-12:
+        raise ValueError("Could not calculate the normalized double-clothoid geometry")
 
-    s = np.asarray(s_values, dtype=float)
-    kappa = np.asarray(k_values, dtype=float)
-    if len(s) < 3 or np.any(np.diff(s) <= 0.0):
-        raise ValueError("Generated path sampling is invalid")
-
-    # Integrate the reverse bicycle-model path using midpoint integration.
-    # s increases along the actual reverse displacement, opposite to body yaw.
-    theta = np.empty_like(s)
-    x = np.empty_like(s)
-    y = np.empty_like(s)
-    theta[0] = float(p["theta0"])
-    x[0] = float(p["x0"])
-    y[0] = float(p["y0"])
-
-    for i, step in enumerate(np.diff(s)):
-        dtheta = 0.5 * (kappa[i] + kappa[i + 1]) * step
-        theta[i + 1] = theta[i] + dtheta
-        theta_mid = theta[i] + 0.5 * dtheta
-        x[i + 1] = x[i] - step * math.cos(theta_mid)
-        y[i + 1] = y[i] - step * math.sin(theta_mid)
-
-    # Reverse Ackermann kinematics: v < 0 and yaw_dot = v/L * tan(delta).
-    # Therefore d(yaw)/ds = -tan(delta)/L = kappa.
-    delta = -np.arctan(wheelbase * kappa)
-    max_delta_deg = math.degrees(float(np.max(np.abs(delta))))
-    if max_delta_deg > delta_max_deg + 1e-7:
-        raise ValueError("Generated path exceeds delta_max_deg")
-
-    # Signed profile: negative means reverse. The launch parameter remains a
-    # positive magnitude so callers do not need to type a negative value.
-    speed_profile = np.full_like(s, -constant_speed, dtype=float)
-    delta_ds = np.gradient(delta, s)
+    scale = distance / normalized_length
+    l_min = scale
+    l_arc = arc_ratio * l_min
+    r_min = scale / q
 
     return {
-        "s": s,
-        "x": x,
-        "y": y,
-        "theta": theta,
-        "kappa": kappa,
-        "delta": delta,
-        "delta_ds": delta_ds,
-        "v": speed_profile,
-        "length": float(s[-1]),
-        "Rmin_allowed": float(minimum_allowed_radius),
-        "max_delta_deg": float(max_delta_deg),
-        "constant_speed_mps": constant_speed,
+        "Rmin": r_min,
+        "Lmin": l_min,
+        "Larc": l_arc,
+        "turnSign1": turn_sign1,
+        "turnSign2": turn_sign2,
+        "alphaLocal": alpha_local,
+        "distance": distance,
+        "xLocal": x_local,
+        "yLocal": y_local,
     }
 
 
@@ -222,25 +261,165 @@ def wrap_angle(angle: float) -> float:
     return math.atan2(math.sin(angle), math.cos(angle))
 
 
+def build_plan(p: Dict[str, float]) -> Dict[str, np.ndarray | float | int]:
+    """Build the reverse path and steering/speed profiles from endpoint data.
+
+    Required inputs: wheelbase, delta_max_deg, ds, x0, y0, xf, yf, theta0,
+    arcRatio and constant_speed_mps.  Rmin/Lmin/Larc/turn signs are calculated
+    automatically and must not be supplied by the caller.
+    """
+    required = (
+        "wheelbase", "delta_max_deg", "ds", "x0", "y0", "xf", "yf",
+        "theta0", "arcRatio", "constant_speed_mps",
+    )
+    missing = [name for name in required if name not in p]
+    if missing:
+        raise ValueError("Missing planner parameters: " + ", ".join(missing))
+    for name in required:
+        if not math.isfinite(float(p[name])):
+            raise ValueError(f"Planner parameter {name} must be finite")
+
+    wheelbase = float(p["wheelbase"])
+    delta_max_deg = float(p["delta_max_deg"])
+    ds = float(p["ds"])
+    theta0_path = float(p["theta0"])
+    constant_speed = float(p["constant_speed_mps"])
+    if wheelbase <= 0.0:
+        raise ValueError("wheelbase must be positive")
+    if not 0.0 < delta_max_deg < 45.0:
+        raise ValueError("delta_max_deg must be between 0 and 45 degrees")
+    if ds <= 0.0:
+        raise ValueError("ds must be positive")
+    if constant_speed <= 0.0:
+        raise ValueError("constant_speed_mps must be a positive speed magnitude")
+
+    start_point = (float(p["x0"]), float(p["y0"]))
+    end_point = (float(p["xf"]), float(p["yf"]))
+    geometry = calculate_double_clothoid_params(
+        start_point, end_point, theta0_path, float(p["arcRatio"])
+    )
+    r_min = float(geometry["Rmin"])
+    l_min = float(geometry["Lmin"])
+    l_arc = float(geometry["Larc"])
+    turn_sign1 = int(geometry["turnSign1"])
+    turn_sign2 = int(geometry["turnSign2"])
+
+    delta_max = math.radians(delta_max_deg)
+    minimum_allowed_radius = wheelbase / math.tan(delta_max)
+    if math.isfinite(r_min) and r_min + 1e-12 < minimum_allowed_radius:
+        raise ValueError(
+            f"The calculated Rmin={r_min:.4f} m is below the vehicle limit "
+            f"Rmin_allowed={minimum_allowed_radius:.4f} m. Move the endpoint, "
+            "change theta0/arcRatio or increase the steering limit only after "
+            "checking the hardware."
+        )
+
+    if math.isinf(r_min):
+        # Straight-line case, exactly as in the MATLAB top-level script.
+        distance = float(geometry["distance"])
+        count = max(2, int(math.ceil(distance / ds)))
+        s = np.linspace(0.0, distance, count + 1)
+        x = start_point[0] + s * math.cos(theta0_path)
+        y = start_point[1] + s * math.sin(theta0_path)
+        theta_path = np.full_like(s, theta0_path)
+        kappa = np.zeros_like(s)
+        l_seq1 = distance / 2.0
+        l_seq2 = distance / 2.0
+    else:
+        # First clothoid-arc-clothoid sequence.
+        x1, y1, theta1, kappa1, s1 = _clothoid_sequence(
+            start_point[0], start_point[1], theta0_path,
+            r_min, l_min, l_arc, turn_sign1, ds,
+        )
+        l_seq1 = 2.0 * l_min + l_arc
+
+        # Second, mirrored sequence: same parameters and opposite turn sign.
+        x2, y2, theta2, kappa2, s2 = _clothoid_sequence(
+            float(x1[-1]), float(y1[-1]), float(theta1[-1]),
+            r_min, l_min, l_arc, turn_sign2, ds,
+        )
+        x = np.concatenate((x1, x2[1:]))
+        y = np.concatenate((y1, y2[1:]))
+        theta_path = np.concatenate((theta1, theta2[1:]))
+        kappa = np.concatenate((kappa1, kappa2[1:]))
+        s = np.concatenate((s1, l_seq1 + s2[1:]))
+        l_seq2 = 2.0 * l_min + l_arc
+
+    if len(s) < 3 or np.any(np.diff(s) <= 0.0):
+        raise ValueError("Generated path sampling is invalid")
+
+    endpoint_error = math.hypot(float(x[-1]) - end_point[0], float(y[-1]) - end_point[1])
+    endpoint_tolerance = max(1e-4, 1e-4 * float(geometry["distance"]))
+    if endpoint_error > endpoint_tolerance:
+        raise ValueError(
+            f"Generated path does not reach the requested endpoint: "
+            f"error={endpoint_error:.6f} m, tolerance={endpoint_tolerance:.6f} m"
+        )
+
+    # theta_path is the direction of increasing path s.  Since the car drives
+    # backwards, body yaw is opposite to the path tangent.  Use +pi (rather
+    # than -pi) to keep a continuous, unwrapped local angle around +pi.
+    theta_body = theta_path + math.pi
+
+    # Reverse Ackermann kinematics: d(yaw_body)/ds = kappa and v < 0,
+    # hence the physical virtual-front-wheel angle is -atan(wheelbase*kappa).
+    delta = -np.arctan(wheelbase * kappa)
+    max_delta_deg = math.degrees(float(np.max(np.abs(delta))))
+    if max_delta_deg > delta_max_deg + 1e-7:
+        raise ValueError("Generated path exceeds delta_max_deg")
+
+    speed_profile = np.full_like(s, -constant_speed, dtype=float)
+    delta_ds = np.gradient(delta, s)
+    return {
+        "s": s,
+        "x": x,
+        "y": y,
+        "theta": theta_body,
+        "theta_path": theta_path,
+        "kappa": kappa,
+        "delta": delta,
+        "delta_ds": delta_ds,
+        "v": speed_profile,
+        "length": float(s[-1]),
+        "Rmin_allowed": float(minimum_allowed_radius),
+        "max_delta_deg": float(max_delta_deg),
+        "constant_speed_mps": constant_speed,
+        "Rmin": r_min,
+        "Lmin": l_min,
+        "Larc": l_arc,
+        "turnSign1": turn_sign1,
+        "turnSign2": turn_sign2,
+        "alphaLocal": float(geometry["alphaLocal"]),
+        "endpoint_error": endpoint_error,
+        "end_x": float(x[-1]),
+        "end_y": float(y[-1]),
+        "sequence1_length": float(l_seq1),
+        "sequence2_length": float(l_seq2),
+    }
+
+
 def transform_plan_to_pose(plan: Dict[str, np.ndarray | float], pose):
-    """Place the planned start at the current pose; theta is body yaw."""
+    """Place the template start at measured odometry pose.
+
+    The plan's theta array stores BODY yaw.  Angles are kept unwrapped after
+    transformation so interpolation in the tracker does not cross a +/-pi
+    discontinuity inside a continuous path.
+    """
     px, py, yaw = (float(value) for value in pose)
-    x = plan["x"]
-    y = plan["y"]
-    theta = plan["theta"]
+    x = np.asarray(plan["x"], dtype=float)
+    y = np.asarray(plan["y"], dtype=float)
+    theta = np.asarray(plan["theta"], dtype=float)
+    if x.size == 0 or y.size != x.size or theta.size != x.size:
+        raise ValueError("Plan x/y/theta arrays must be nonempty and have equal lengths")
 
     yaw_offset = wrap_angle(yaw - float(theta[0]))
     cosine = math.cos(yaw_offset)
     sine = math.sin(yaw_offset)
-
     dx = x - float(x[0])
     dy = y - float(y[0])
     x_world = px + cosine * dx - sine * dy
     y_world = py + sine * dx + cosine * dy
-    theta_world = np.asarray(
-        [wrap_angle(float(value) + yaw_offset) for value in theta],
-        dtype=float,
-    )
+    theta_world = theta + yaw_offset
     return x_world, y_world, theta_world
 
 
@@ -254,7 +433,7 @@ def project_pose_to_path(
     search_back: int = 4,
     search_ahead: int = 80,
 ):
-    """Project onto a local path window; reverse travel progress raises s."""
+    """Project a measured pose onto a local path window."""
     n = len(path_s)
     if n < 2:
         raise ValueError("Path needs at least two points")
@@ -262,7 +441,6 @@ def project_pose_to_path(
     lo = max(0, int(last_segment) - int(search_back))
     hi = min(n - 2, int(last_segment) + int(search_ahead))
     best = None
-
     for i in range(lo, hi + 1):
         ax = float(path_x[i])
         ay = float(path_y[i])
@@ -273,18 +451,15 @@ def project_pose_to_path(
         denominator = vx * vx + vy * vy
         if denominator <= 1e-16:
             continue
-
         t = ((x - ax) * vx + (y - ay) * vy) / denominator
         t = min(1.0, max(0.0, t))
         qx = ax + t * vx
         qy = ay + t * vy
         error = math.hypot(x - qx, y - qy)
         projected_s = float(path_s[i] + t * (path_s[i + 1] - path_s[i]))
-
         if best is None or error < best[0]:
             best = (error, projected_s, i)
 
     if best is None:
         raise ValueError("Could not project odometry onto path")
-
     return best[1], best[0], best[2]
