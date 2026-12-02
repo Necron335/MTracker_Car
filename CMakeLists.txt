@@ -116,6 +116,10 @@ install(PROGRAMS scripts/clothoid_reverse_controller.py
     DESTINATION lib/${PROJECT_NAME} RENAME clothoid_reverse_controller)
 install(FILES scripts/clothoid_planner.py
     DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS scripts/clothoid_run_recorder.py
+    DESTINATION lib/${PROJECT_NAME} RENAME clothoid_run_recorder)
+install(PROGRAMS scripts/plot_clothoid_run.py
+    DESTINATION lib/${PROJECT_NAME} RENAME plot_clothoid_run)
 
 if(BUILD_TESTING)
     find_package(ament_cmake_pytest REQUIRED)

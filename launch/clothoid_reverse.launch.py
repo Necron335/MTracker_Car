@@ -55,6 +55,21 @@ def generate_launch_description():
         ],
     )
 
+    recorder = Node(
+        package='mtrackercar',
+        executable='clothoid_run_recorder',
+        name='clothoid_run_recorder',
+        output='screen',
+        parameters=[{
+            'output_dir': '~/mtracker_runs',
+            'topic_odometry': '/wheel/odom',
+            'topic_reference_path': '/clothoid_reverse_controller/reference_path',
+            'topic_status': '/clothoid_reverse_controller/status',
+            'topic_metadata': '/clothoid_reverse_controller/run_metadata',
+            'topic_steering': '/clothoid_reverse_controller/steering_angle_command',
+        }],
+    )
+
     clothoid_controller = Node(
         package="mtrackercar",
         executable="clothoid_reverse_controller",
@@ -79,4 +94,4 @@ def generate_launch_description():
         ],
     )
 
-    return LaunchDescription(arguments + [driver, clothoid_controller])
+    return LaunchDescription(arguments + [driver, recorder, clothoid_controller])

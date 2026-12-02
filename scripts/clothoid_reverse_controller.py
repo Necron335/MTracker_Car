@@ -12,17 +12,24 @@ normalization. Motion is disabled by default and starts only through /start.
 
 from __future__ import annotations
 
+import json
 import math
 import time
 
+from datetime import datetime, timezone
+
 import numpy as np
 import rclpy
+
 from mtrackercar.msg import CarRawCommand
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry, Path
+
 from rclpy.node import Node
-from std_msgs.msg import String
+from rclpy.qos import DurabilityPolicy, QoSProfile
+
+from std_msgs.msg import Float64, String
 from std_srvs.srv import Trigger
 
 from clothoid_planner import (
@@ -191,6 +198,17 @@ class ClothoidReverseController(Node):
         self.command_pub = self.create_publisher(CarRawCommand, self.command_topic, 1)
         self.path_pub = self.create_publisher(Path, "~/reference_path", 1)
         self.status_pub = self.create_publisher(String, "~/status", 10)
+        
+        metadata_qos = QoSProfile(
+            depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL
+        )
+        self.metadata_pub = self.create_publisher(
+            String, "~/run_metadata", metadata_qos
+        )
+        self.steering_angle_pub = self.create_publisher(
+            Float64, "~/steering_angle_command", 20
+        )
+        self._publish_run_metadata()
         self.odom_sub = self.create_subscription(
             Odometry, self.odom_topic, self._on_odometry, 20
         )
@@ -257,14 +275,22 @@ class ClothoidReverseController(Node):
 
         # The signed speed from the reverse planner is negative. Do not take
         # abs() here: the sign is what selects reverse motor rotation.
+        steering = max(
+            -self.max_steering_angle,
+            min(self.max_steering_angle, float(steering_rad))
+        )
+
         rear_velocity_rad_s = speed / self.wheel_radius
-        raw_servo = self._steering_to_raw_servo(steering_rad)
+        raw_servo = self._steering_to_raw_servo(steering)
 
         msg = CarRawCommand()
         msg.rear_velocity_rad_s = float(rear_velocity_rad_s)
         msg.raw_servo = float(raw_servo)
         try:
             self.command_pub.publish(msg)
+            self.steering_angle_pub.publish(
+                Float64(data=float(steering))
+            )
         except Exception:
             # During Ctrl+C the ROS context or publisher can become invalid
             # before Python's finally block runs. Only suppress the exception
@@ -279,6 +305,45 @@ class ClothoidReverseController(Node):
         self.get_logger().info(message)
         if self.context.ok():
             self.status_pub.publish(String(data=message))
+
+    @staticmethod
+    def _json_safe(value):
+        value = float(value)
+        if math.isinf(value):
+            return "Infinity" if value > 0 else "-Infinity"
+        if math.isnan(value):
+            return "NaN"
+        return value
+
+    def _publish_run_metadata(self):
+        geometry_keys = (
+            "Rmin", "Lmin", "Larc", "turnSign1", "turnSign2",
+            "alphaLocal", "Rmin_allowed", "max_delta_deg",
+        )
+        summary_keys = (
+            "length", "endpoint_error", "end_x", "end_y",
+            "sequence1_length", "sequence2_length",
+        )
+        geometry = {}
+        for key in geometry_keys:
+            if key in self.plan:
+                value = self.plan[key]
+                geometry[key] = int(value) if key.startswith("turnSign") else self._json_safe(value)
+        summary = {
+            key: self._json_safe(self.plan[key])
+            for key in summary_keys if key in self.plan
+        }
+        payload = {
+            "created_at_utc": datetime.now(timezone.utc).isoformat(),
+            "controller_node": self.get_fully_qualified_name(),
+            "parameters": self.params,
+            "computed_geometry": geometry,
+            "plan_summary": summary,
+        }
+        self.metadata_pub.publish(String(data=json.dumps(
+            payload, ensure_ascii=False, allow_nan=False
+        )))
+
 
     def _on_diagnostics(self, msg: DiagnosticArray) -> None:
         now = time.monotonic()
@@ -622,6 +687,8 @@ class ClothoidReverseController(Node):
                 speed, steering, steering_ff, steering_desired = self._reference_command(now)
                 if abs(steering) > self.max_steering_angle + 1e-6:
                     raise ValueError("Steering command exceeds the physical angle limit")
+
+                
 
                 # Convert speed [m/s] to rear rad/s and the corrected physical
                 # angle [rad] to the asymmetric normalized raw-servo command.
