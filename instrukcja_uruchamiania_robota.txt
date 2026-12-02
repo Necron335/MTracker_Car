@@ -1,0 +1,86 @@
+MTRACKER CAR – KRÓTKA INSTRUKCJA URUCHAMIANIA
+============================================
+
+PRZED STARTEM
+-------------
+Włącz robota.
+Otwórz DWA okna terminala.
+
+OKNO 1 – URUCHOMIENIE ROBOTA I KONTROLERA
+----------------------------------------
+Wklej po kolei:
+
+cd ~/ros2_workspace
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+
+Teraz uruchom projekt:
+
+ros2 launch mtrackercar clothoid_reverse.launch.py xf:=2.5 yf:=1.0 theta0:=0.0 arcRatio:=1.0 constant_speed_mps:=0.1 enable_motion:=true
+
+Co to robi?
+- Uruchamia sterownik robota.
+- Uruchamia kontroler klotoidy.
+- Uruchamia rejestrator danych.
+- Ustawia punkt końcowy (2.5, 1.0) m.
+- Ustawia prędkość 0.1 m/s.
+
+NIE ZAMYKAJ TEGO OKNA. Zostaw je uruchomione.
+
+OKNO 2 – ROZPOCZĘCIE JAZDY
+--------------------------
+Otwórz drugie okno terminala. Wklej:
+
+cd ~/ros2_workspace
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+
+Następnie rozpocznij jazdę:
+
+ros2 service call /clothoid_reverse_controller/start std_srvs/srv/Trigger "{}"
+
+Robot powinien rozpocząć przejazd. Przed wywołaniem komendy robot musi stać nieruchomo.
+
+ZATRZYMANIE
+-----------
+Aby przerwać przejazd, w OKNIE 2 wpisz:
+
+ros2 service call /clothoid_reverse_controller/cancel std_srvs/srv/Trigger "{}"
+
+Po zakończeniu przejazdu kontroler powinien sam zatrzymać robota.
+
+GDZIE SĄ WYKRESY I ZAPISANE DANE?
+---------------------------------
+Wyniki są zapisywane w katalogu:
+
+~/mtracker_runs
+
+Wyświetl zapisane przejazdy:
+
+ls -lt ~/mtracker_runs
+
+Każdy przejazd ma osobny katalog. W środku znajdują się m.in. pliki CSV z odometrią, trajektorią i kątem skrętu oraz wykresy PNG/PDF i plik z parametrami.
+
+Jeżeli chcesz ponownie wygenerować wykresy, podaj katalog konkretnego przejazdu:
+
+ros2 run mtrackercar plot_clothoid_run ~/mtracker_runs/NAZWA_KATALOGU
+
+Zamiast NAZWA_KATALOGU wpisz nazwę katalogu widoczną po komendzie `ls -lt ~/mtracker_runs`.
+
+JEŚLI ZMIENIAŁEŚ KOD
+--------------------
+Po zmianach w plikach projektu przebuduj pakiet:
+
+cd ~/ros2_workspace
+source /opt/ros/jazzy/setup.bash
+colcon build --packages-select mtrackercar --symlink-install
+source install/setup.bash
+
+Potem uruchom projekt od początku, zgodnie z instrukcją OKNO 1 i OKNO 2.
+
+WAŻNE
+-----
+- Komendy `source` wykonuj w KAŻDYM nowo otwartym terminalu.
+- Najpierw uruchom OKNO 1, dopiero potem użyj komendy start w OKNIE 2.
+- Nie uruchamiaj drugiego kontrolera jazdy równolegle.
+- Przed startem upewnij się, że robot ma wolną przestrzeń do jazdy i możesz go bezpiecznie zatrzymać.
