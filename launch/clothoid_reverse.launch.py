@@ -54,7 +54,17 @@ def generate_launch_description():
             },
         ],
     )
-
+    odometry_reset = Node(
+        package="mtrackercar",
+        executable="set_odometry_demo",
+        name="set_odometry_demo",
+        output="screen",
+        parameters=[{
+            "x": 0.0,
+            "y": 0.0,
+            "theta": 0.0,
+        }],
+    )
     recorder = Node(
         package='mtrackercar',
         executable='clothoid_run_recorder',
@@ -94,4 +104,11 @@ def generate_launch_description():
         ],
     )
 
-    return LaunchDescription(arguments + [driver, recorder, clothoid_controller])
+    return LaunchDescription(
+        arguments + [
+            driver,
+            odometry_reset,
+            recorder,
+            clothoid_controller,
+        ]
+    )
