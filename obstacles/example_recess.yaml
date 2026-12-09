@@ -1,0 +1,18 @@
+name: reverse_recess_example
+frame_id: odom
+
+# Wall runs along +Y at x=1.5 m. The 1.0 m opening spans y=-0.5..+0.5.
+# Its recess extends toward +X. The car is expected on the x<1.5 side,
+# facing -X (body yaw about pi), and reverses along +X into the opening.
+wall:
+  opening_start:
+    x: 1.5
+    y: -0.5
+  yaw_rad: 1.5707963267948966
+  opening_width_m: 1.0
+  recess_depth_m: 0.30
+  thickness_m: 0.05
+  length_before_m: 1.5
+  length_after_m: 1.5
+  inward_sign: -1
+  height_m: 0.25
