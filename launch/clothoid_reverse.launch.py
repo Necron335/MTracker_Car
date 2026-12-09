@@ -2,6 +2,7 @@
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -19,9 +20,25 @@ def _bool_argument(name):
 def generate_launch_description():
     share = FindPackageShare("mtrackercar")
     default_config = PathJoinSubstitution([share, "config", "mtrackercar.yaml"])
+    default_obstacles = PathJoinSubstitution(
+        [share, "obstacles", LaunchConfiguration("obstacle_file")]
+    )
+    rviz_config = PathJoinSubstitution(
+        [share, "rviz", "clothoid_obstacles.rviz"]
+    )
 
     arguments = [
         DeclareLaunchArgument("config", default_value=default_config),
+        DeclareLaunchArgument(
+            "obstacle_file",
+            default_value="example_recess.yaml",
+            description="YAML obstacle map filename from the package obstacles directory",
+        ),
+        DeclareLaunchArgument("rviz", default_value="true"),
+        DeclareLaunchArgument("arc_ratio_search_min", default_value="0.10"),
+        DeclareLaunchArgument("arc_ratio_search_max", default_value="3.00"),
+        DeclareLaunchArgument("arc_ratio_search_step", default_value="0.05"),
+        DeclareLaunchArgument("collision_clearance_m", default_value="0.005"),
         DeclareLaunchArgument("enable_motion", default_value="false"),
         DeclareLaunchArgument("constant_speed_mps", default_value="0.05"),
         DeclareLaunchArgument("wheelbase", default_value="0.190"),
@@ -100,8 +117,25 @@ def generate_launch_description():
                 "yf": _float_argument("yf"),
                 "theta0": _float_argument("theta0"),
                 "arcRatio": _float_argument("arcRatio"),
+                "obstacle_file": default_obstacles,
+                "arc_ratio_search_min": _float_argument("arc_ratio_search_min"),
+                "arc_ratio_search_max": _float_argument("arc_ratio_search_max"),
+                "arc_ratio_search_step": _float_argument("arc_ratio_search_step"),
+                "collision_clearance_m": _float_argument("collision_clearance_m"),
+                "vehicle_length_m": 0.29,
+                "vehicle_width_m": 0.22,
+                "vehicle_rear_offset_m": 0.035,
+                "collision_sample_step_m": 0.01,
             }
         ],
+    )
+    rviz = Node(
+        package="rviz2",
+        executable="rviz2",
+        name="clothoid_obstacle_visualization",
+        arguments=["-d", rviz_config],
+        condition=IfCondition(LaunchConfiguration("rviz")),
+        output="screen",
     )
 
     return LaunchDescription(
@@ -110,5 +144,6 @@ def generate_launch_description():
             odometry_reset,
             recorder,
             clothoid_controller,
+            rviz,
         ]
     )
