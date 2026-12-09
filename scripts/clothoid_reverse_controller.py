@@ -169,6 +169,9 @@ class ClothoidReverseController(Node):
         self.s = None
         self.path_length = 0.0
         self.arc_search_info = None
+        # The preview records the odometry pose used to place the checked path.
+        # /start may activate it only while the vehicle remains at this pose.
+        self.plan_start_pose = None
 
         self.phase = "ready"
         self.pose = None
@@ -243,7 +246,8 @@ class ClothoidReverseController(Node):
             f"({self.params['arc_ratio_search_min']:.2f}.."
             f"{self.params['arc_ratio_search_max']:.2f}, "
             f"step {self.params['arc_ratio_search_step']:.2f}). "
-            "A collision-free plan is selected by /preview or /start. "
+            "A collision-free plan is calculated by /preview. "
+            "/start activates that preview only after checking fresh odometry. "
             "Commands use /calibration/raw_command."
         )
         self.get_logger().info(
@@ -565,6 +569,10 @@ class ClothoidReverseController(Node):
                 f"frame_id '{self.odom_frame}'"
             )
 
+        if self.pose is None:
+            raise ValueError("Fresh /wheel/odom data is required for planning")
+        planning_pose = tuple(float(value) for value in self.pose)
+
         (
             selected_plan,
             path_x,
@@ -574,7 +582,7 @@ class ClothoidReverseController(Node):
         ) = search_collision_free_plan(
             self.params,
             self.obstacle_map,
-            self.pose,
+            planning_pose,
             arc_ratio_min=float(self.params["arc_ratio_search_min"]),
             arc_ratio_max=float(self.params["arc_ratio_search_max"]),
             arc_ratio_step=float(self.params["arc_ratio_search_step"]),
@@ -609,6 +617,7 @@ class ClothoidReverseController(Node):
         self.path_x_world = path_x
         self.path_y_world = path_y
         self.path_theta_world = path_theta
+        self.plan_start_pose = planning_pose
         self._publish_run_metadata()
         self._publish_reference_path()
         self._publish_visualization()
@@ -647,7 +656,42 @@ class ClothoidReverseController(Node):
         del request
         try:
             self._check_start_conditions()
-            search_info = self._select_collision_free_plan()
+
+            # Planning all 59 arcRatio candidates can take several seconds.
+            # Do that in /preview while the vehicle is stationary.  The /start
+            # callback must stay short so the single-threaded executor can
+            # continue servicing odometry and the controller timer.
+            if (
+                self.plan is None
+                or self.arc_search_info is None
+                or self.plan_start_pose is None
+            ):
+                raise ValueError(
+                    "No prepared collision-free plan. Call "
+                    "/clothoid_reverse_controller/preview first, wait for "
+                    "fresh odometry, then call /start."
+                )
+
+            current_pose = tuple(float(value) for value in self.pose)
+            pose_distance = math.hypot(
+                current_pose[0] - self.plan_start_pose[0],
+                current_pose[1] - self.plan_start_pose[1],
+            )
+            yaw_difference = abs(
+                wrap_angle(current_pose[2] - self.plan_start_pose[2])
+            )
+            if (
+                pose_distance > 0.03
+                or yaw_difference > math.radians(3.0)
+            ):
+                raise ValueError(
+                    "Vehicle pose changed since preview "
+                    f"({pose_distance:.3f} m, "
+                    f"{math.degrees(yaw_difference):.1f} deg). "
+                    "Stop the vehicle and call /preview again."
+                )
+
+            search_info = self.arc_search_info
 
             self.current_s = 0.0
             self.segment_index = 0
