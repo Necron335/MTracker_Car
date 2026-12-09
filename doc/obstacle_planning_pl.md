@@ -2,13 +2,13 @@
 
 ## Konfiguracja przeszkód
 
-Przeszkody są przechowywane jako YAML w katalogu \`obstacles/\`. Przy starcie podaje
-się nazwę pliku, np. \`obstacle_file:=example_recess.yaml\`; plik jest odczytywany
-zainstalowanego pakietu ROS 2. W YAML \`opening_start\` oznacza początek otworu
-wzdłuż osi ściany, a \`yaw_rad\` określa kierunek tej osi. \`inward_sign\` wybiera,
+Przeszkody są przechowywane jako YAML w katalogu `obstacles/`. Przy starcie podaje
+się nazwę pliku, np. `obstacle_file:=example_recess.yaml`; plik jest odczytywany
+z katalogu `obstacles/` zainstalowanego pakietu ROS 2. W YAML `opening_start` oznacza początek otworu
+wzdłuż osi ściany, a `yaw_rad` określa kierunek tej osi. `inward_sign` wybiera,
 po której stronie ściany znajduje się wnęka: +1 dla lewej normalnej, -1 dla prawej.
 
-Przykład \`example_recess.yaml\`:
+Przykład `example_recess.yaml`:
 - początek otworu: (1.5, -0.5) m,
 - ściana wzdłuż +Y (yaw=pi/2),
 - szerokość otworu: 1.0 m,
@@ -27,11 +27,11 @@ według yaw nadwozia (plan jest planem ruchu wstecz, więc yaw nadwozia jest
 przeciwny do stycznej ścieżki).
 
 Domyślna dodatkowa rezerwa kolizyjna to 5 mm. Można ją ustawić parametrem
-\`collision_clearance_m\`.
+`collision_clearance_m`.
 
 ## Wybór arcRatio
 
-Po wywołaniu usługi \`/clothoid_reverse_controller/start\`, gdy dostępna jest
+Po wywołaniu usługi `/clothoid_reverse_controller/start`, gdy dostępna jest
 świeża i nieruchoma odometria, kontroler przeszukuje arcRatio od 0.10 do 3.00
 co 0.05. Dla każdej wartości generator ponownie rozwiązuje geometrię pod ten
 sam punkt końcowy, następnie przelicza ją do układu odometrii i sprawdza
@@ -52,25 +52,25 @@ Przykładowa scena zakłada pozycję początkową odometrii (0, 0), yaw=pi,
 i cel względny (1.75, 0). Dostosuj te wartości do rzeczywistej odometrii.
 Najpierw uruchom z wyłączonym ruchem:
 
-\`\`\`bash
-ros2 launch mtrackercar clothoid_reverse.launch.py \\
-  obstacle_file:=example_recess.yaml \\
+```bash
+ros2 launch mtrackercar clothoid_reverse.launch.py \
+  obstacle_file:=example_recess.yaml \
   reset_odom_x:=0.0 reset_odom_y:=0.0 reset_odom_theta:=3.14159265 \
-  x0:=0.0 y0:=0.0 xf:=1.75 yf:=0.0 theta0:=0.0 \\
+  x0:=0.0 y0:=0.0 xf:=1.75 yf:=0.0 theta0:=0.0 \
   enable_motion:=false rviz:=true
-\`\`\`
+```
 
-W RViz ustawionym na \`odom\` są publikowane:
+W RViz ustawionym na `odom` są publikowane:
 - ściana i elementy wnęki jako bryły,
 - samochód jako prostokąt 29 x 22 cm,
-- trajektoria jako \`nav_msgs/Path\`,
+- trajektoria jako `nav_msgs/Path`,
 - cel jako zielona kula.
 
 Wizualizacja jest publikowana na
-\`/clothoid_reverse_controller/visualization\`, ścieżka na
-\`/clothoid_reverse_controller/reference_path\`. W RViz samochód porusza się
+`/clothoid_reverse_controller/visualization`, ścieżka na
+`/clothoid_reverse_controller/reference_path`. W RViz samochód porusza się
 razem z odometrią. Trajektoria i punkt celu pojawiają się po udanym wyborze
 planu w usłudze start.
 
 Dopiero po sprawdzeniu pozycji ściany, obrysu pojazdu i ścieżki można uruchomić
-ruch, uruchamiając launch z \`enable_motion:=true\` i wywołując usługę start.
+ruch, uruchamiając launch z `enable_motion:=true` i wywołując usługę start.

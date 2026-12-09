@@ -41,3 +41,34 @@ def test_touching_counts_as_collision():
     first = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=float)
     touching = np.array([[1, 0], [2, 0], [2, 1], [1, 1]], dtype=float)
     assert _polygons_intersect(first, touching)
+
+
+def test_example_reverse_recess_path_is_collision_free():
+    from obstacle_aware_planner import search_collision_free_plan
+
+    script_dir = Path(__file__).resolve().parents[1]
+    obstacle_map = load_obstacles(
+        str(script_dir / "obstacles" / "example_recess.yaml")
+    )
+    params = {
+        "wheelbase": 0.190,
+        "delta_max_deg": 14.9,
+        "ds": 0.01,
+        "x0": 0.0,
+        "y0": 0.0,
+        "xf": 1.75,
+        "yf": 0.0,
+        "theta0": 0.0,
+        "arcRatio": 1.0,
+        "constant_speed_mps": 0.05,
+    }
+    plan, path_x, path_y, path_yaw, search = search_collision_free_plan(
+        params,
+        obstacle_map,
+        (0.0, 0.0, math.pi),
+    )
+    assert search["candidates_tested"] == 59
+    assert search["collision_free"] > 0
+    assert math.isclose(float(plan["end_x"]), 1.75, abs_tol=1e-4)
+    assert np.isclose(path_x[-1], 1.75, atol=1e-4)
+    assert np.isclose(path_y[-1], 0.0, atol=1e-4)
