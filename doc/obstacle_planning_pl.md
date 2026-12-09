@@ -48,15 +48,25 @@ pojazdu wymagają osobnego marginesu i prób na symulatorze.
 
 ## Uruchomienie
 
+Ważne: `xf` i `yf` nadal określają punkt końcowy ścieżki w lokalnym układzie
+planera. Plik YAML opisuje wyłącznie ścianę i wnękę; nie wyznacza automatycznie
+miejsca zaparkowania. Dla parkowania równoległego punkt końcowy musi mieć
+przesunięcie poprzeczne względem kierunku początkowego. Przy `theta0:=0`,
+`yf:=0` daje odcinek prosty — nie manewr parkowania. Znak `yf` wybierz
+w stronę wnęki. Przykładowo, jeśli ściana jest równoległa do osi X, wnęka
+otwiera się w stronę +Y (`yaw_rad: 0`, `inward_sign: 1)), a samochód
+zaczyna z `y0=0), wartość próbna to `yf:=0.15`. Dostosuj ją do położenia
+rzeczywistej wnęki i sprawdź obrys auta w RViz.
+
 Przykładowa scena zakłada pozycję początkową odometrii (0, 0), yaw=pi,
-i cel względny (1.75, 0). Dostosuj te wartości do rzeczywistej odometrii.
-Najpierw uruchom z wyłączonym ruchem:
+i cel względny (1.75, 0.15). Dostosuj te wartości do rzeczywistej odometrii
+oraz strony, po której znajduje się wnęka:
 
 ```bash
 ros2 launch mtrackercar clothoid_reverse.launch.py \
   obstacle_file:=example_recess.yaml \
   reset_odom_x:=0.0 reset_odom_y:=0.0 reset_odom_theta:=3.14159265 \
-  x0:=0.0 y0:=0.0 xf:=1.75 yf:=0.0 theta0:=0.0 \
+  x0:=0.0 y0:=0.0 xf:=1.75 yf:=0.15 theta0:=0.0 \
   enable_motion:=false rviz:=true
 ```
 
@@ -70,7 +80,7 @@ Wizualizacja jest publikowana na
 `/clothoid_reverse_controller/visualization`, ścieżka na
 `/clothoid_reverse_controller/reference_path`. W RViz samochód porusza się
 razem z odometrią. Trajektoria i punkt celu pojawiają się po udanym wyborze
-planu w usłudze `/clothoid_reverse_controller/preview` lub `/start`.
+planu przez usługę `/clothoid_reverse_controller/preview`.
 
 Najpierw wygeneruj sam podgląd (bez ruchu):
 
@@ -81,15 +91,21 @@ ros2 service call /clothoid_reverse_controller/preview std_srvs/srv/Trigger '{}'
 Przeszukiwanie 59 wartości `arcRatio` może potrwać kilkadziesiąt sekund.
 W tym czasie samochód pozostaje nieruchomy i nie są wysyłane komendy jazdy.
 Po zakończeniu podglądu poczekaj około sekundę, aby kontroler odebrał świeżą
-odometrię, a następnie wywołaj:
+odometrię. Jeśli uruchomiono go z `enable_motion:=true`, możesz teraz wywołać
+`/start`. Przy pierwszym podglądzie zalecane jest jednak `enable_motion:=false`:
+po ocenie sceny w RViz uruchom launch ponownie z `enable_motion:=true`, a w
+nowym procesie ponownie wywołaj `/preview` (podgląd nie jest zachowywany
+między restartami). Dopiero po ponownym podglądzie i odświeżeniu odometrii
+uruchom:
 
 ```bash
 sleep 1
 ros2 service call /clothoid_reverse_controller/start std_srvs/srv/Trigger '{}'
 ```
 
-`/start` nie wykonuje już ponownie kosztownego przeszukiwania. Aktywuje ostatni
+`/start` nie wykonuje ponownie kosztownego przeszukiwania. Aktywuje ostatni
 podgląd tylko wtedy, gdy odometria jest świeża, samochód stoi, a jego pozycja
 nie zmieniła się od chwili planowania (maks. 3 cm i 3 stopnie). W przeciwnym
 razie trzeba ponownie wywołać `/preview`. Usługa `/preview` nigdy nie wysyła
-komendy jazdy.
+komendy jazdy. Samo ustawienie `enable_motion:=true` nie uruchamia samochodu;
+ruch zaczyna się dopiero po wywołaniu `/start`.
