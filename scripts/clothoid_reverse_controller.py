@@ -340,7 +340,11 @@ class ClothoidReverseController(Node):
         for key in geometry_keys:
             if key in self.plan:
                 value = self.plan[key]
-                geometry[key] = int(value) if key.startswith("turnSign") else self._json_safe(value)
+                geometry[key] = (
+                    int(value)
+                    if key.startswith("turnSign")
+                    else self._json_safe(value)
+                )
         summary = {
             key: self._json_safe(self.plan[key])
             for key in summary_keys if key in self.plan

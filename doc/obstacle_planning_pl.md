@@ -31,7 +31,7 @@ Domyślna dodatkowa rezerwa kolizyjna to 5 mm. Można ją ustawić parametrem
 
 ## Wybór arcRatio
 
-Po wywołaniu usługi `/clothoid_reverse_controller/start`, gdy dostępna jest
+Po wywołaniu usługi `/clothoid_reverse_controller/preview` lub `/start`, gdy dostępna jest
 świeża i nieruchoma odometria, kontroler przeszukuje arcRatio od 0.10 do 3.00
 co 0.05. Dla każdej wartości generator ponownie rozwiązuje geometrię pod ten
 sam punkt końcowy, następnie przelicza ją do układu odometrii i sprawdza
