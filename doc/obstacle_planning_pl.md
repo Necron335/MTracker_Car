@@ -78,5 +78,18 @@ Najpierw wygeneruj sam podgląd (bez ruchu):
 ros2 service call /clothoid_reverse_controller/preview std_srvs/srv/Trigger '{}'
 ```
 
-Po sprawdzeniu sceny uruchom ponownie launch z `enable_motion:=true` i wywołaj
-`/clothoid_reverse_controller/start`. Usługa `/preview` nigdy nie wysyła komendy jazdy.
+Przeszukiwanie 59 wartości `arcRatio` może potrwać kilkadziesiąt sekund.
+W tym czasie samochód pozostaje nieruchomy i nie są wysyłane komendy jazdy.
+Po zakończeniu podglądu poczekaj około sekundę, aby kontroler odebrał świeżą
+odometrię, a następnie wywołaj:
+
+```bash
+sleep 1
+ros2 service call /clothoid_reverse_controller/start std_srvs/srv/Trigger '{}'
+```
+
+`/start` nie wykonuje już ponownie kosztownego przeszukiwania. Aktywuje ostatni
+podgląd tylko wtedy, gdy odometria jest świeża, samochód stoi, a jego pozycja
+nie zmieniła się od chwili planowania (maks. 3 cm i 3 stopnie). W przeciwnym
+razie trzeba ponownie wywołać `/preview`. Usługa `/preview` nigdy nie wysyła
+komendy jazdy.
