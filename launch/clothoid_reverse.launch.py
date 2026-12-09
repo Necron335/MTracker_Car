@@ -35,6 +35,9 @@ def generate_launch_description():
             description="YAML obstacle map filename from the package obstacles directory",
         ),
         DeclareLaunchArgument("rviz", default_value="true"),
+        DeclareLaunchArgument("reset_odom_x", default_value="0.0"),
+        DeclareLaunchArgument("reset_odom_y", default_value="0.0"),
+        DeclareLaunchArgument("reset_odom_theta", default_value="0.0"),
         DeclareLaunchArgument("arc_ratio_search_min", default_value="0.10"),
         DeclareLaunchArgument("arc_ratio_search_max", default_value="3.00"),
         DeclareLaunchArgument("arc_ratio_search_step", default_value="0.05"),
@@ -77,9 +80,9 @@ def generate_launch_description():
         name="set_odometry_demo",
         output="screen",
         parameters=[{
-            "x": 0.0,
-            "y": 0.0,
-            "theta": 0.0,
+            "x": _float_argument("reset_odom_x"),
+            "y": _float_argument("reset_odom_y"),
+            "theta": _float_argument("reset_odom_theta"),
         }],
     )
     recorder = Node(

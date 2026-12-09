@@ -55,6 +55,7 @@ Najpierw uruchom z wyłączonym ruchem:
 \`\`\`bash
 ros2 launch mtrackercar clothoid_reverse.launch.py \\
   obstacle_file:=example_recess.yaml \\
+  reset_odom_x:=0.0 reset_odom_y:=0.0 reset_odom_theta:=3.14159265 \
   x0:=0.0 y0:=0.0 xf:=1.75 yf:=0.0 theta0:=0.0 \\
   enable_motion:=false rviz:=true
 \`\`\`

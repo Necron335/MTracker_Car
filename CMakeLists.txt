@@ -97,7 +97,7 @@ install(
 )
 install(DIRECTORY include/ DESTINATION include)
 install(
-    DIRECTORY config launch doc obstacles rviz
+    DIRECTORY config launch doc
     DESTINATION share/${PROJECT_NAME}
 )
 install(PROGRAMS scripts/steering_calibration.py
@@ -114,7 +114,7 @@ install(PROGRAMS scripts/power_monitor.py
 install(FILES README.md DESTINATION share/${PROJECT_NAME})
 install(PROGRAMS scripts/clothoid_reverse_controller.py
     DESTINATION lib/${PROJECT_NAME} RENAME clothoid_reverse_controller)
-install(FILES scripts/clothoid_planner.py scripts/obstacle_aware_planner.py
+install(FILES scripts/clothoid_planner.py
     DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS scripts/clothoid_run_recorder.py
     DESTINATION lib/${PROJECT_NAME} RENAME clothoid_run_recorder)
@@ -150,9 +150,6 @@ if(BUILD_TESTING)
     ament_add_pytest_test(test_power_monitor test/test_power_monitor.py)
     ament_add_pytest_test(test_compact_demo test/test_compact_demo.py)
     ament_add_pytest_test(test_calibration test/test_calibration.py)
-    ament_add_pytest_test(
-        test_obstacle_aware_planner test/test_obstacle_aware_planner.py
-    )
     ament_add_pytest_test(test_circle_demo test/test_circle_demo.py)
     ament_add_gtest(test_demo_control test/test_demo_control.cpp)
     target_include_directories(test_demo_control PRIVATE include)
