@@ -195,7 +195,10 @@ class ClothoidReverseController(Node):
         self.last_tracking_log = 0.0
 
         self.command_pub = self.create_publisher(CarRawCommand, self.command_topic, 1)
-        self.path_pub = self.create_publisher(Path, "~/reference_path", 1)
+        path_qos = QoSProfile(
+            depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL
+        )
+        self.path_pub = self.create_publisher(Path, "~/reference_path", path_qos)
         self.status_pub = self.create_publisher(String, "~/status", 10)
         
         metadata_qos = QoSProfile(
@@ -220,6 +223,7 @@ class ClothoidReverseController(Node):
         self.diag_sub = self.create_subscription(
             DiagnosticArray, self.diag_topic, self._on_diagnostics, 10
         )
+        self.preview_srv = self.create_service(Trigger, "~/preview", self._preview)
         self.start_srv = self.create_service(Trigger, "~/start", self._start)
         self.cancel_srv = self.create_service(Trigger, "~/cancel", self._cancel)
 
@@ -239,7 +243,7 @@ class ClothoidReverseController(Node):
             f"({self.params['arc_ratio_search_min']:.2f}.."
             f"{self.params['arc_ratio_search_max']:.2f}, "
             f"step {self.params['arc_ratio_search_step']:.2f}). "
-            "A collision-free plan is selected when /start is called. "
+            "A collision-free plan is selected by /preview or /start. "
             "Commands use /calibration/raw_command."
         )
         self.get_logger().info(
@@ -545,64 +549,101 @@ class ClothoidReverseController(Node):
             ):
                 raise ValueError("Fresh OK mtrackercar/serial diagnostics are required")
 
+    def _select_collision_free_plan(self):
+        """Select, validate and publish a plan without sending a drive command."""
+        if (
+            self.obstacle_map is not None
+            and self.obstacle_map["frame_id"] != self.odom_frame
+        ):
+            raise ValueError(
+                "Obstacle frame_id "
+                f"'{self.obstacle_map['frame_id']}' does not match odometry "
+                f"frame_id '{self.odom_frame}'"
+            )
+
+        (
+            selected_plan,
+            path_x,
+            path_y,
+            path_theta,
+            search_info,
+        ) = search_collision_free_plan(
+            self.params,
+            self.obstacle_map,
+            self.pose,
+            arc_ratio_min=float(self.params["arc_ratio_search_min"]),
+            arc_ratio_max=float(self.params["arc_ratio_search_max"]),
+            arc_ratio_step=float(self.params["arc_ratio_search_step"]),
+            vehicle_length=float(self.params["vehicle_length_m"]),
+            vehicle_width=float(self.params["vehicle_width_m"]),
+            rear_offset=float(self.params["vehicle_rear_offset_m"]),
+            clearance=float(self.params["collision_clearance_m"]),
+            sample_step=float(self.params["collision_sample_step_m"]),
+        )
+
+        speed_profile = np.asarray(selected_plan["v"], dtype=float)
+        steering_profile = np.asarray(selected_plan["delta"], dtype=float)
+        if not np.all(np.isfinite(speed_profile)):
+            raise ValueError("Planner produced a nonfinite speed profile")
+        if np.any(speed_profile > 1e-9):
+            raise ValueError("Reverse planner must provide a nonpositive speed profile")
+        if np.any(np.abs(speed_profile) > self.max_raw_speed + 1e-9):
+            raise ValueError(
+                "Reverse clothoid speed magnitude exceeds max_raw_speed_mps; "
+                "calibration_raw is limited to 0.10 m/s by the driver"
+            )
+        if np.max(np.abs(steering_profile)) > self.max_steering_angle + 1e-6:
+            raise ValueError(
+                "Clothoid steering profile exceeds max_steering_angle_rad"
+            )
+
+        self.plan = selected_plan
+        self.s = self.plan["s"]
+        self.path_length = float(self.plan["length"])
+        self.arc_search_info = search_info
+        self.params["arcRatio"] = float(self.plan["arcRatio"])
+        self.path_x_world = path_x
+        self.path_y_world = path_y
+        self.path_theta_world = path_theta
+        self._publish_run_metadata()
+        self._publish_reference_path()
+        self._publish_visualization()
+        return search_info
+
+    def _preview(self, request, response):
+        """Generate and visualize a safe plan without enabling vehicle motion."""
+        del request
+        try:
+            if self.phase != "ready":
+                raise ValueError("Preview is available only before the one-shot run starts")
+            if self.pose is None or time.monotonic() - self.odom_received_at > float(
+                self.params["odom_timeout_s"]
+            ):
+                raise ValueError("Fresh /wheel/odom data is required for preview")
+            if abs(self.measured_speed) > 0.01:
+                raise ValueError("Robot must be stationary to preview a trajectory")
+
+            search_info = self._select_collision_free_plan()
+            response.success = True
+            response.message = (
+                f"Preview ready (no motion command sent): "
+                f"arcRatio={self.plan['arcRatio']:.2f}, "
+                f"length={self.path_length:.2f} m, "
+                f"safe candidates={search_info['collision_free']}/"
+                f"{search_info['candidates_tested']}"
+            )
+            self._status(response.message)
+        except ValueError as exc:
+            response.success = False
+            response.message = str(exc)
+            self.get_logger().error(response.message)
+        return response
+
     def _start(self, request, response):
         del request
         try:
             self._check_start_conditions()
-            if (
-                self.obstacle_map is not None
-                and self.obstacle_map["frame_id"] != self.odom_frame
-            ):
-                raise ValueError(
-                    "Obstacle frame_id "
-                    f"'{self.obstacle_map['frame_id']}' does not match odometry "
-                    f"frame_id '{self.odom_frame}'"
-                )
-
-            (
-                selected_plan,
-                path_x,
-                path_y,
-                path_theta,
-                search_info,
-            ) = search_collision_free_plan(
-                self.params,
-                self.obstacle_map,
-                self.pose,
-                arc_ratio_min=float(self.params["arc_ratio_search_min"]),
-                arc_ratio_max=float(self.params["arc_ratio_search_max"]),
-                arc_ratio_step=float(self.params["arc_ratio_search_step"]),
-                vehicle_length=float(self.params["vehicle_length_m"]),
-                vehicle_width=float(self.params["vehicle_width_m"]),
-                rear_offset=float(self.params["vehicle_rear_offset_m"]),
-                clearance=float(self.params["collision_clearance_m"]),
-                sample_step=float(self.params["collision_sample_step_m"]),
-            )
-
-            speed_profile = np.asarray(selected_plan["v"], dtype=float)
-            steering_profile = np.asarray(selected_plan["delta"], dtype=float)
-            if not np.all(np.isfinite(speed_profile)):
-                raise ValueError("Planner produced a nonfinite speed profile")
-            if np.any(speed_profile > 1e-9):
-                raise ValueError("Reverse planner must provide a nonpositive speed profile")
-            if np.any(np.abs(speed_profile) > self.max_raw_speed + 1e-9):
-                raise ValueError(
-                    "Reverse clothoid speed magnitude exceeds max_raw_speed_mps; "
-                    "calibration_raw is limited to 0.10 m/s by the driver"
-                )
-            if np.max(np.abs(steering_profile)) > self.max_steering_angle + 1e-6:
-                raise ValueError(
-                    "Clothoid steering profile exceeds max_steering_angle_rad"
-                )
-
-            self.plan = selected_plan
-            self.s = self.plan["s"]
-            self.path_length = float(self.plan["length"])
-            self.arc_search_info = search_info
-            self.params["arcRatio"] = float(self.plan["arcRatio"])
-            self.path_x_world = path_x
-            self.path_y_world = path_y
-            self.path_theta_world = path_theta
+            search_info = self._select_collision_free_plan()
 
             self.current_s = 0.0
             self.segment_index = 0
@@ -616,9 +657,6 @@ class ClothoidReverseController(Node):
             self.last_tracking_log = self.run_started_at
             self.last_progress_at = self.run_started_at
             self.phase = "running"
-            self._publish_run_metadata()
-            self._publish_reference_path()
-            self._publish_visualization()
 
             response.success = True
             response.message = (

@@ -70,7 +70,13 @@ Wizualizacja jest publikowana na
 `/clothoid_reverse_controller/visualization`, ścieżka na
 `/clothoid_reverse_controller/reference_path`. W RViz samochód porusza się
 razem z odometrią. Trajektoria i punkt celu pojawiają się po udanym wyborze
-planu w usłudze start.
+planu w usłudze `/clothoid_reverse_controller/preview` lub `/start`.
 
-Dopiero po sprawdzeniu pozycji ściany, obrysu pojazdu i ścieżki można uruchomić
-ruch, uruchamiając launch z `enable_motion:=true` i wywołując usługę start.
+Najpierw wygeneruj sam podgląd (bez ruchu):
+
+```bash
+ros2 service call /clothoid_reverse_controller/preview std_srvs/srv/Trigger '{}'
+```
+
+Po sprawdzeniu sceny uruchom ponownie launch z `enable_motion:=true` i wywołaj
+`/clothoid_reverse_controller/start`. Usługa `/preview` nigdy nie wysyła komendy jazdy.
