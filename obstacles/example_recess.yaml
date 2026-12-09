@@ -7,8 +7,8 @@ frame_id: odom
 wall:
   opening_start:
     x: 1.5
-    y: -0.5
-  yaw_rad: 1.5707963267948966
+    y: 0.5
+  yaw_rad: 3.14159
   opening_width_m: 1.0
   recess_depth_m: 0.30
   thickness_m: 0.05

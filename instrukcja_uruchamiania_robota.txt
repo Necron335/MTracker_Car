@@ -84,3 +84,29 @@ WAŻNE
 - Najpierw uruchom OKNO 1, dopiero potem użyj komendy start w OKNIE 2.
 - Nie uruchamiaj drugiego kontrolera jazdy równolegle.
 - Przed startem upewnij się, że robot ma wolną przestrzeń do jazdy i możesz go bezpiecznie zatrzymać.
+
+
+SKIBIDI
+
+Nowe komendy URUCHAMIANIA
+
+
+student@student-NUC11TNKi5:~/ros2_workspace$ ros2 launch mtrackercar clothoid_reverse.launch.py   obstacle_file:=example_recess.yaml   reset_odom_x:=0.0   reset_odom_y:=0.0   reset_odom_theta:=3.14159265   x0:=0.0 y0:=0.0   xf:=1.35 yf:=0.6   theta0:=0.0   enable_motion:=true   rviz:=true
+
+
+
+student@student-NUC11TNKi5:~/ros2_workspace$ ros2 service call   /clothoid_reverse_controller/preview   std_srvs/srv/Trigger '{}'
+waiting for service to become available...
+requester: making request: std_srvs.srv.Trigger_Request()
+
+response:
+std_srvs.srv.Trigger_Response(success=True, message='Preview ready (no motion command sent): arcRatio=3.00, length=1.54 m, safe candidates=11/59')
+
+student@student-NUC11TNKi5:~/ros2_workspace$ ros2 service call   /clothoid_reverse_controller/start   std_srvs/srv/Trigger '{}'
+waiting for service to become available...
+requester: making request: std_srvs.srv.Trigger_Request()
+
+response:
+std_srvs.srv.Trigger_Response(success=True, message='Collision-free reverse clothoid selected: arcRatio=3.00, length=1.54 m, safe candidates=11/59, speed=-0.05 m/s')
+
+student@student-NUC11TNKi5:~/ros2_workspace$ 
