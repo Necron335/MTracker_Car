@@ -22,7 +22,9 @@ def base_params():
         "goal_y": 1.0,
         "constant_speed_mps": 0.05,
         "correction_clothoid_speed_mps": 0.05,
-        "max_steering_rate_deg_s": 45.0,
+        # A deliberately slow steering-rate limit gives the compact
+        # test geometry enough transition distance to be kinematically feasible.
+        "max_steering_rate_deg_s": 0.5,
         "arcRatio": 1.0,
     }
 
