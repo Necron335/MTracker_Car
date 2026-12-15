@@ -213,7 +213,7 @@ class ClothoidReverseController(Node):
         )
         self.path_pub = self.create_publisher(Path, "~/reference_path", path_qos)
         self.status_pub = self.create_publisher(String, "~/status", 10)
-        
+
         metadata_qos = QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL
         )
@@ -1048,7 +1048,7 @@ class ClothoidReverseController(Node):
                     rejected.color.r = 0.78
                     rejected.color.g = 0.12
                     rejected.color.b = 1.0
-    
+
                 for x_value, y_value in zip(candidate["x"], candidate["y"]):
                     rejected.points.append(
                         Point(
@@ -1058,7 +1058,7 @@ class ClothoidReverseController(Node):
                         )
                     )
                 marker_array.markers.append(rejected)
-    
+
             # Delete markers left over from a previous failed preview when the
             # new preview has fewer rejected candidates or succeeds completely.
             for old_id in range(
@@ -1073,7 +1073,7 @@ class ClothoidReverseController(Node):
                 deleted.action = Marker.DELETE
                 marker_array.markers.append(deleted)
             self.diagnostic_path_marker_count = len(self.diagnostic_paths)
-    
+
             diagnostic_summary = Marker()
             diagnostic_summary.header.frame_id = self.odom_frame or "odom"
             diagnostic_summary.header.stamp = stamp
@@ -1104,8 +1104,8 @@ class ClothoidReverseController(Node):
                     "could not be constructed"
                 )
             marker_array.markers.append(diagnostic_summary)
-    
-    
+
+
         self.marker_pub.publish(marker_array)
         self.diagnostic_visualization_dirty = False
 
@@ -1225,7 +1225,7 @@ class ClothoidReverseController(Node):
                 if abs(steering) > self.max_steering_angle + 1e-6:
                     raise ValueError("Steering command exceeds the physical angle limit")
 
-                
+
 
                 # Convert speed [m/s] to rear rad/s and the corrected physical
                 # angle [rad] to the asymmetric normalized raw-servo command.
