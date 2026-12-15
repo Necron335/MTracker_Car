@@ -153,6 +153,9 @@ if(BUILD_TESTING)
     ament_add_pytest_test(
         test_obstacle_aware_planner test/test_obstacle_aware_planner.py
     )
+    ament_add_pytest_test(
+        test_correction_point_planner test/test_correction_point_planner.py
+    )
     ament_add_pytest_test(test_circle_demo test/test_circle_demo.py)
     ament_add_gtest(test_demo_control test/test_demo_control.cpp)
     target_include_directories(test_demo_control PRIVATE include)
