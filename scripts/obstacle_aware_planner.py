@@ -405,12 +405,6 @@ def build_correction_point_plan(
     px, py, yaw = (float(value) for value in start_pose)
     if not all(math.isfinite(value) for value in (px, py, yaw)):
         raise ValueError("Start odometry pose must be finite")
-    if obstacle_map is not None and obstacle_map["frame_id"] != getattr(
-        params, "odom_frame", obstacle_map["frame_id"]
-    ):
-        # The controller performs the authoritative odometry-frame comparison.
-        pass
-
     # In the paper's goal-aligned frame the initial rear axle is
     # (goal_x, goal_y); the final body heading is parallel to the initial one.
     correction = compute_correction_point(
