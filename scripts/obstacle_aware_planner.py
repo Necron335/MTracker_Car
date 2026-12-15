@@ -469,6 +469,7 @@ def build_correction_point_plan(
     rejected_geometry = 0
     rejected_collision = 0
     first_collision = None
+    first_geometry_error = None
 
     for ratio in ratios:
         clothoid_params = dict(params)
@@ -487,8 +488,10 @@ def build_correction_point_plan(
             final_x, final_y, final_yaw = transform_plan_to_pose(
                 clothoid, (correction_world[0], correction_world[1], yaw)
             )
-        except (ValueError, FloatingPointError, OverflowError):
+        except (ValueError, FloatingPointError, OverflowError) as exc:
             rejected_geometry += 1
+            if first_geometry_error is None:
+                first_geometry_error = str(exc)
             continue
 
         # Straight approach, sampled at the requested spatial resolution.
@@ -594,10 +597,14 @@ def build_correction_point_plan(
                 f"; first detected collision with '{first_collision['obstacle']}' "
                 f"near ({first_collision['x']:.3f}, {first_collision['y']:.3f}) m"
             )
+        geometry_detail = (
+            f"; first geometry rejection: {first_geometry_error}"
+            if first_geometry_error else ""
+        )
         raise ValueError(
             f"No collision-free correction-point trajectory found: tested "
             f"{len(ratios)} arcRatio values, {rejected_geometry} geometrically "
-            f"invalid and {rejected_collision} colliding{detail}"
+            f"invalid and {rejected_collision} colliding{detail}{geometry_detail}"
         )
 
     feasible.sort(key=lambda item: (item[0], item[1]))
