@@ -21,13 +21,11 @@ def base_params():
         "wheelbase": 0.190,
         "delta_max_deg": 14.9,
         "ds": 0.01,
-        "goal_x": 2.5,
-        "goal_y": 1.0,
+        "goal_x": 10.75,
+        "goal_y": -0.5,
         "constant_speed_mps": 0.05,
         "correction_clothoid_speed_mps": 0.05,
-        # A deliberately slow steering-rate limit gives the compact
-        # test geometry enough transition distance to be kinematically feasible.
-        "max_steering_rate_deg_s": 0.5,
+        "max_steering_rate_deg_s": 15.8,
         "arcRatio": 1.0,
     }
 
@@ -47,7 +45,7 @@ def test_correction_point_reproduces_paper_example():
     assert abs(result["residual"]) < 1e-6
 
 
-def test_single_manoeuvre_is_reverse_and_ends_at_relative_goal():
+def test_single_manoeuvre_uses_goal_fixed_approach_point():
     params = base_params()
     plan, path_x, path_y, path_yaw, search = build_correction_point_plan(
         params, None, (0.0, 0.0, 0.0)
@@ -57,14 +55,29 @@ def test_single_manoeuvre_is_reverse_and_ends_at_relative_goal():
     assert plan["gear_change_s"] is None
     assert np.all(np.asarray(plan["v"]) <= 1e-9)
     assert search["collision_free"] == 1
-    # In the reverse-travel frame, the world goal is behind the vehicle.
+    assert math.isclose(float(path_x[0]), 0.0, abs_tol=1e-8)
+    assert math.isclose(float(path_y[0]), 0.0, abs_tol=1e-8)
     assert math.isclose(float(path_x[-1]), -params["goal_x"], abs_tol=1e-4)
     assert math.isclose(float(path_y[-1]), -params["goal_y"], abs_tol=1e-4)
 
+    correction = plan["correction_point"]
+    assert math.isclose(
+        correction["offset_from_goal_x"],
+        -correction["approach_offset_x"],
+        abs_tol=1e-12,
+    )
+    assert math.isclose(
+        correction["offset_from_goal_y"],
+        -correction["approach_offset_y"],
+        abs_tol=1e-12,
+    )
+    assert correction["approach_offset_y"] < 0.0
 
-def test_two_manoeuvres_stop_at_correction_point_then_reverse():
+
+def test_two_manoeuvres_go_forward_to_fixed_approach_then_reverse():
     params = base_params()
     params["goal_x"] = 0.5
+    params["goal_y"] = -0.2
     plan, path_x, path_y, path_yaw, search = build_correction_point_plan(
         params, None, (0.0, 0.0, 0.0)
     )
@@ -78,11 +91,10 @@ def test_two_manoeuvres_stop_at_correction_point_then_reverse():
     assert search["collision_free"] == 1
 
 
-def test_curved_double_clothoid_reaches_both_lateral_sides():
+def test_fixed_approach_and_clothoids_work_on_both_lateral_sides():
     for lateral_goal in (0.5, -0.5):
         params = base_params()
         params["goal_y"] = lateral_goal
-        params["max_steering_rate_deg_s"] = 45.0
         plan, path_x, path_y, _, _ = build_correction_point_plan(
             params, None, (0.0, 0.0, 0.0)
         )
@@ -95,6 +107,12 @@ def test_curved_double_clothoid_reaches_both_lateral_sides():
         assert plan["endpoint_error"] < 1e-4
         assert np.all(np.isfinite(path_x))
         assert np.all(np.isfinite(path_y))
+        # Fixed approach offset magnitude is independent of the start pose.
+        assert math.isclose(
+            abs(plan["correction_point"]["approach_offset_y"]),
+            0.225,
+            abs_tol=1e-9,
+        )
 
 
 def test_all_rejected_candidates_are_returned_for_rviz_diagnostics():
@@ -103,7 +121,7 @@ def test_all_rejected_candidates_are_returned_for_rviz_diagnostics():
         {
             "goal_x": 1.75,
             "goal_y": -0.2,
-            "max_steering_rate_deg_s": 14.8,
+            "max_steering_rate_deg_s": 0.1,
         }
     )
     empty_obstacles = {"frame_id": "odom", "rectangles": []}
