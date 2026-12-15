@@ -34,6 +34,8 @@ Generator miał odwrócony znak pierwszego skrętu dla celu z niezerowym przesun
 - Pomarańczowa sfera i etykieta `Correction point` oznaczają punkt korekcyjny.
 - Zielona sfera oznacza punkt końcowy.
 - Obrysy przeszkód i aktualna pozycja samochodu pozostają widoczne.
+- Gdy żaden kandydat nie spełnia ograniczeń, RViz pokazuje wszystkie wygenerowane odrzucone trajektorie: czerwone oznaczają przekroczenie limitu skrętu, pomarańczowe kolizję, a fioletowe oba problemy. Tekst diagnostyczny pokazuje także liczbę kandydatów, których geometrii nie udało się w ogóle skonstruować.
+- Odrzucone krzywe są publikowane wyłącznie jako markery diagnostyczne, nie jako `/reference_path`; kontroler nie zapisuje ich jako aktywnego planu, więc usługa `/start` ich nie uruchomi.
 
 Po uruchomieniu najpierw wygeneruj podgląd, bez wysyłania poleceń ruchu:
 
