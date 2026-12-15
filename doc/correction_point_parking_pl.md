@@ -1,7 +1,6 @@
 # Parkowanie z automatycznym punktem korekcyjnym
 
-Ta gałąź dodaje planowanie: odcinek prosty do punktu korekcyjnego, a następnie podwójną klotoidę do punktu końcowego. Punkt końcowy jest podawany względem pozycji początkowej. Punkt korekcyjny jest wyznaczany automatycznie z geometrii opisanej w artykule IEEE Access 2023.
-
+Ta gałąź planuje parkowanie w dwóch etapach. Najpierw wyznaczany jest punkt dojazdowy o stałym położeniu względem punktu końcowego. Następnie generowana jest klotoida łącząca punkt dojazdowy z celem. Dopiero potem planer wyznacza ścieżkę od aktualnej pozycji robota do punktu dojazdowego. Obydwie części mają wspólną styczną i są sprawdzane razem pod kątem ograniczeń pojazdu oraz kolizji.
 ## Parametry
 
 | Parametr | Znaczenie |
@@ -15,9 +14,13 @@ Ta gałąź dodaje planowanie: odcinek prosty do punktu korekcyjnego, a następn
 | `arcRatio` | Stosunek długości łuku kołowego do długości klotoidy dla istniejącego generatora podwójnej klotoidy. |
 | `enable_motion` | Zezwolenie na sterowanie. Domyślnie ruch jest wyłączony. |
 
-Współrzędne celu są podawane w układzie odniesienia jazdy wstecznej, a nie bezpośrednio w globalnym układzie `odom`. Początkowa orientacja z odometrii obraca całą trajektorię do świata. Przyjęto, że końcowa orientacja nadwozia jest równoległa do początkowej, dlatego względny kąt `theta_Einit` z równania (26) wynosi w tej wersji 0°. Parametr `initial_yaw_deg` obraca cały układ parkowania względem `odom`; nie zmienia względnego kąta między pozycją początkową a końcową.
+Współrzędne celu są podawane w układzie odniesienia jazdy wstecznej, a nie bezpośrednio w globalnym układzie `odom`. Początkowa orientacja z odometrii obraca całą trajektorię do świata. Przyjęto, że końcowa orientacja nadwozia jest równoległa do początkowej.
 
-Ważne: `Lmin` jest zależne od prędkości projektowej i maksymalnej szybkości skrętu. Zbyt duża zadana szybkość skrętu (czyli zbyt krótki odcinek przejściowy) może sprawić, że istniejący generator podwójnej klotoidy nie znajdzie trajektorii spełniającej minimalny promień skrętu. Wtedy `/preview` zwróci błąd i robot nie rozpocznie ruchu. Nie należy zwiększać mechanicznych limitów skrętu tylko po to, aby wymusić plan; najpierw trzeba zmierzyć szybkość serwa i sprawdzić geometrię.
+**Nowa definicja punktu dojazdowego:** punkt jest kotwiczony w układzie związanym z celem, a nie obliczany z początkowej pozycji robota. Jego przesunięcie poprzeczne wynosi `vehicle_width_m + collision_clearance_m` po stronie wskazanej znakiem `goal_y`. Dla `goal_y=0` przyjmowany jest prosty wjazd bez przesunięcia poprzecznego. Odległość wzdłużna jest dobierana numerycznie tak, aby klotoida od punktu dojazdowego do celu miała promień o 10% większy od minimalnego promienia wynikającego z `delta_max_deg`. Ten offset jest obliczany przed analizą pozycji startowej, więc pozostaje stały względem punktu końcowego dla wszystkich startów.
+
+Po ustaleniu punktu dojazdowego planer generuje odrębną podwójną klotoidę od pozycji startowej do tego punktu. Jeżeli punkt dojazdowy leży przed pojazdem, pierwszy odcinek jest jazdą do przodu; kontroler zatrzymuje samochód w punkcie dojazdowym i dopiero potem rozpoczyna cofanie do celu.
+
+Każdy z dwóch odcinków jest sprawdzany względem minimalnego promienia, maksymalnego kąta skrętu i maksymalnej szybkości zmiany kąta. Nie należy zwiększać mechanicznych limitów skrętu, aby wymusić plan.
 
 ## Wybór manewru
 
@@ -26,7 +29,7 @@ Ważne: `Lmin` jest zależne od prędkości projektowej i maksymalnej szybkości
 
 W wariancie dwumanewrowym sterownik wymaga zmierzonego zatrzymania przed zmianą kierunku. Odcinek prosty jest sprawdzany razem z klotoidą pod kątem kolizji z przeszkodami.
 
-Generator miał odwrócony znak pierwszego skrętu dla celu z niezerowym przesunięciem poprzecznym: wygenerowana krzywa kończyła się po przeciwnej stronie niż zadany punkt, przez co wszystkie kandydaty były odrzucane jako geometrycznie niepoprawne. W aktualnej gałęzi znak został skorygowany, a test regresyjny sprawdza cele po obu stronach osi.
+Punkt dojazdowy nie jest już wyznaczany z równań (22)–(26) artykułu. Zamiast tego jest ustawiany względem celu według powyższej stałej reguły. Równania (22)–(26) pozostają w module jako funkcja obliczeniowa do porównań, ale nie uczestniczą w aktywnym planowaniu.
 
 ## RViz i usługi
 
@@ -78,7 +81,7 @@ Przed uruchomieniem upewnij się, że rzeczywisty kierunek nadwozia zgadza się 
 
 ## Wzory i ograniczenia
 
-Punkt korekcyjny wykorzystuje konstrukcję z równań (22)-(26) dodatku artykułu: Fresnel, `Rmin`, `Lmin`, środek okręgu i numeryczne rozwiązanie równania (25). Długość `Lmin` wynika z `correction_clothoid_speed_mps`, maksymalnego kąta skrętu i maksymalnej szybkości skrętu.
+Punkt dojazdowy jest wyznaczany względem punktu końcowego, a jego odległość wzdłużna jest dobierana z warunku minimalnego promienia skrętu. Położenie początkowe robota nie wpływa na offset punktu dojazdowego względem celu. Parametr `correction_clothoid_speed_mps` pozostał w launch dla zgodności ze starszymi komendami, ale nie służy już do wyznaczania punktu dojazdowego.
 
 W równaniu (23) publikacja drukuje `y_cl = y_r + R sin(theta_r)`, ale zastosowanie tego zapisu nie odtwarza przykładu liczbowego autorów. W kodzie użyto geometrycznego składnika `R cos(theta_r)`; równanie (26) pozostaje z kątem `alpha = acos(...) - mu + theta_Einit`. Dla przykładu z artykułu (`a=2.588 m`, `delta_max=33 deg`, `Vlongi=0.3 m/s`, `steering_rate=20 deg/s`, `theta_init=-10 deg`) wynik jest bliski `(8.17, 4.00) m`, zgodnie z wartością około `(8.2, 4.0) m`. Traktujemy więc zapis sin w równaniu (23) jako prawdopodobną literówkę w publikacji, a nie jako potwierdzony wzór.
 
