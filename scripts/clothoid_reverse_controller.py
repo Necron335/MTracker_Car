@@ -514,7 +514,8 @@ class ClothoidReverseController(Node):
         if abs(self.heading_error) > self.max_heading_error:
             raise ValueError(
                 f"Heading error {math.degrees(abs(self.heading_error)):.1f} deg "
-                "exceeds safety limit"
+                f"exceeds safety limit; reference yaw={math.degrees(theta_ref):.1f} deg, "
+                f"measured yaw={math.degrees(yaw):.1f} deg"
             )
 
     def _signed_cross_track_from_segment(self, x: float, y: float, segment: int) -> float:
