@@ -252,7 +252,7 @@ class ClothoidReverseController(Node):
             len(self.obstacle_map["rectangles"]) if self.obstacle_map else 0
         )
         self._status(
-            "Obstacle-aware reverse clothoid controller ready. "
+            "Obstacle-aware fixed-approach clothoid controller ready. "
             f"Obstacle rectangles={obstacle_count}; "
             f"automatic arcRatio search="
             f"{self.obstacle_map is not None} "
@@ -705,11 +705,16 @@ class ClothoidReverseController(Node):
             correction = self.plan["correction_point"]
             response.message = (
                 f"Preview ready (no motion command sent): "
-                f"correction=({correction['world_x']:.3f}, "
+                f"fixed approach=({correction['world_x']:.3f}, "
                 f"{correction['world_y']:.3f}) m, "
+                f"offset from goal=("
+                f"{correction['offset_from_goal_x']:.3f}, "
+                f"{correction['offset_from_goal_y']:.3f}) m, "
                 f"manoeuvres={self.plan['maneuver_count']}, "
+                f"start-to-approach={self.plan['approach_length']:.2f} m, "
+                f"approach-to-goal="
+                f"{self.plan['correction_to_goal_length']:.2f} m, "
                 f"arcRatio={self.plan['arcRatio']:.2f}, "
-                f"length={self.path_length:.2f} m, "
                 f"safe candidates={search_info['collision_free']}/"
                 f"{search_info['candidates_tested']}"
             )
@@ -811,9 +816,9 @@ class ClothoidReverseController(Node):
 
             response.success = True
             response.message = (
-                f"Collision-free correction-point plan selected: "
+                f"Collision-free fixed-approach plan selected: "
                 f"manoeuvres={self.plan['maneuver_count']}, "
-                f"correction={self.plan['correction_point']['world_x']:.3f},"
+                f"approach={self.plan['correction_point']['world_x']:.3f},"
                 f"{self.plan['correction_point']['world_y']:.3f} m, "
                 f"arcRatio={self.plan['arcRatio']:.2f}, "
                 f"length={self.path_length:.2f} m, "
