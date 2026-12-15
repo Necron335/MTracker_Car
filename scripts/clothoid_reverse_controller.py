@@ -229,6 +229,9 @@ class ClothoidReverseController(Node):
         self.marker_pub = self.create_publisher(
             MarkerArray, "~/visualization", marker_qos
         )
+        self.diagnostic_marker_pub = self.create_publisher(
+            MarkerArray, "~/diagnostic_trajectories", marker_qos
+        )
         self._publish_visualization()
         self.odom_sub = self.create_subscription(
             Odometry, self.odom_topic, self._on_odometry, 20
@@ -1021,6 +1024,7 @@ class ClothoidReverseController(Node):
         marker_array.markers.append(correction_label)
 
         if self.diagnostic_visualization_dirty:
+            diagnostic_array = MarkerArray()
             # Visualize every generated candidate that was rejected. These
             # LINE_STRIP markers are intentionally separate from /reference_path:
             # rejected curves are diagnostics only and cannot be activated.
@@ -1057,7 +1061,7 @@ class ClothoidReverseController(Node):
                             z=0.045,
                         )
                     )
-                marker_array.markers.append(rejected)
+                diagnostic_array.markers.append(rejected)
 
             # Delete markers left over from a previous failed preview when the
             # new preview has fewer rejected candidates or succeeds completely.
@@ -1071,7 +1075,7 @@ class ClothoidReverseController(Node):
                 deleted.ns = "invalid_trajectories"
                 deleted.id = old_id
                 deleted.action = Marker.DELETE
-                marker_array.markers.append(deleted)
+                diagnostic_array.markers.append(deleted)
             self.diagnostic_path_marker_count = len(self.diagnostic_paths)
 
             diagnostic_summary = Marker()
@@ -1103,9 +1107,10 @@ class ClothoidReverseController(Node):
                     f"{len(self.diagnostic_geometry_rejections)} candidates "
                     "could not be constructed"
                 )
-            marker_array.markers.append(diagnostic_summary)
+            diagnostic_array.markers.append(diagnostic_summary)
 
 
+            self.diagnostic_marker_pub.publish(diagnostic_array)
         self.marker_pub.publish(marker_array)
         self.diagnostic_visualization_dirty = False
 
