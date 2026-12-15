@@ -13,6 +13,24 @@ import yaml
 from clothoid_planner import build_plan, transform_plan_to_pose
 
 
+class CorrectionPointPlanningError(ValueError):
+    """No executable candidate exists; carries paths for RViz diagnostics."""
+
+    def __init__(
+        self,
+        message: str,
+        diagnostic_paths: list[dict[str, Any]],
+        geometry_rejections: list[dict[str, Any]],
+        correction_point_world: tuple[float, float],
+        goal_world: tuple[float, float],
+    ) -> None:
+        super().__init__(message)
+        self.diagnostic_paths = diagnostic_paths
+        self.geometry_rejections = geometry_rejections
+        self.correction_point_world = correction_point_world
+        self.goal_world = goal_world
+
+
 def load_obstacles(path: str) -> dict[str, Any]:
     """Load one wall-with-recess description and convert it to world rectangles."""
     file_path = Path(path).expanduser()
@@ -468,8 +486,11 @@ def build_correction_point_plan(
     feasible = []
     rejected_geometry = 0
     rejected_collision = 0
+    rejected_steering = 0
     first_collision = None
     first_geometry_error = None
+    geometry_rejections = []
+    diagnostic_paths = []
 
     for ratio in ratios:
         clothoid_params = dict(params)
@@ -484,12 +505,21 @@ def build_correction_point_plan(
             }
         )
         try:
-            clothoid = build_plan(clothoid_params)
+            # Build the mathematical curve even if its curvature exceeds the
+            # car's physical steering limit. This is diagnostic only; the
+            # candidate is classified below and can never become an active plan.
+            clothoid = build_plan(
+                clothoid_params,
+                enforce_vehicle_limits=False,
+            )
             final_x, final_y, final_yaw = transform_plan_to_pose(
                 clothoid, (correction_world[0], correction_world[1], yaw)
             )
         except (ValueError, FloatingPointError, OverflowError) as exc:
             rejected_geometry += 1
+            geometry_rejections.append(
+                {"arc_ratio": float(ratio), "reason": str(exc)}
+            )
             if first_geometry_error is None:
                 first_geometry_error = str(exc)
             continue
@@ -543,10 +573,56 @@ def build_correction_point_plan(
             if rectangles
             else None
         )
+        r_min = float(clothoid["Rmin"])
+        r_min_allowed = float(clothoid["Rmin_allowed"])
+        max_delta_deg = float(clothoid["max_delta_deg"])
+        delta_limit_deg = float(params["delta_max_deg"])
+        radius_violation = (
+            math.isfinite(r_min)
+            and r_min + 1e-9 < r_min_allowed
+        )
+        angle_violation = max_delta_deg > delta_limit_deg + 1e-7
+        steering_violation = radius_violation or angle_violation
+
         if collision is not None:
             rejected_collision += 1
             if first_collision is None:
                 first_collision = collision
+        if steering_violation:
+            rejected_steering += 1
+
+        if collision is not None or steering_violation:
+            if collision is not None and steering_violation:
+                reason_code = "steering_and_collision"
+                reason = "steering limit and obstacle collision"
+            elif collision is not None:
+                reason_code = "collision"
+                reason = (
+                    f"collision with {collision['obstacle']} near "
+                    f"({collision['x']:.2f}, {collision['y']:.2f}) m"
+                )
+            else:
+                reason_code = "steering_limit"
+                reason = (
+                    f"Rmin={r_min:.3f} m (required >= {r_min_allowed:.3f} m), "
+                    f"peak steering={max_delta_deg:.2f} deg "
+                    f"(limit {delta_limit_deg:.2f} deg)"
+                )
+
+            diagnostic_paths.append(
+                {
+                    "arc_ratio": float(ratio),
+                    "x": np.asarray(path_x, dtype=float).copy(),
+                    "y": np.asarray(path_y, dtype=float).copy(),
+                    "reason_code": reason_code,
+                    "reason": reason,
+                    "r_min": r_min,
+                    "r_min_allowed": r_min_allowed,
+                    "max_delta_deg": max_delta_deg,
+                    "delta_limit_deg": delta_limit_deg,
+                    "collision": collision,
+                }
+            )
             continue
 
         combined = dict(clothoid)
@@ -601,10 +677,20 @@ def build_correction_point_plan(
             f"; first geometry rejection: {first_geometry_error}"
             if first_geometry_error else ""
         )
-        raise ValueError(
-            f"No collision-free correction-point trajectory found: tested "
-            f"{len(ratios)} arcRatio values, {rejected_geometry} geometrically "
-            f"invalid and {rejected_collision} colliding{detail}{geometry_detail}"
+        message = (
+            f"No executable correction-point trajectory found: tested "
+            f"{len(ratios)} arcRatio values; steering-limit failures="
+            f"{rejected_steering}, collisions={rejected_collision}, "
+            f"unconstructable geometries={rejected_geometry}; "
+            f"renderable failed trajectories={len(diagnostic_paths)}"
+            f"{detail}{geometry_detail}"
+        )
+        raise CorrectionPointPlanningError(
+            message,
+            diagnostic_paths=diagnostic_paths,
+            geometry_rejections=geometry_rejections,
+            correction_point_world=correction_world,
+            goal_world=goal_world,
         )
 
     feasible.sort(key=lambda item: (item[0], item[1]))
