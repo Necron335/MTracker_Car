@@ -441,10 +441,7 @@ class ClothoidReverseController(Node):
                 if abs(speed) > float(self.params["max_measured_speed_mps"]):
                     raise ValueError("Measured vehicle speed exceeded safety limit")
                 expected_forward = (
-                    self.gear_change_pending
-                    and not self.gear_change_done
-                    and self.gear_change_s is not None
-                    and self.current_s < self.gear_change_s - 1e-4
+                    self.gear_change_pending and not self.gear_change_done
                 )
                 if expected_forward and speed < -0.03:
                     raise ValueError("Robot is moving backward while forward approach was requested")
@@ -481,10 +478,7 @@ class ClothoidReverseController(Node):
         )
 
         expected_forward = (
-            self.gear_change_pending
-            and not self.gear_change_done
-            and self.gear_change_s is not None
-            and projected_s < self.gear_change_s - 1e-4
+            self.gear_change_pending and not self.gear_change_done
         )
         signed_longitudinal = dx * math.cos(previous_yaw) + dy * math.sin(previous_yaw)
         if step > 0.004:
