@@ -519,7 +519,12 @@ def compute_correction_point(
     y_init = abs(float(initial_y))
     theta_init = side * float(initial_yaw)
 
-    # Equation (23): centre Cl of the minimum-radius circle at qr.
+    # Centre Cl of the minimum-radius circle at qr.
+    # The published Eq. (23) prints sin(theta_r) in the y expression.
+    # That does not reproduce the paper's numerical example (correction
+    # point about (8.2, 4.0) m); the geometrically consistent term is
+    # R*cos(theta_r), which reproduces that example. Keep the discrepancy
+    # explicit rather than silently presenting this as a literal transcription.
     x_cl = x_r - r_min * math.sin(theta_r)
     y_cl = y_r + r_min * math.cos(theta_r)
     r1 = math.hypot(x_cl, y_cl)
