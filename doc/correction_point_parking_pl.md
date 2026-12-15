@@ -35,7 +35,8 @@ Generator miał odwrócony znak pierwszego skrętu dla celu z niezerowym przesun
 - Zielona sfera oznacza punkt końcowy.
 - Obrysy przeszkód i aktualna pozycja samochodu pozostają widoczne.
 - Gdy żaden kandydat nie spełnia ograniczeń, RViz pokazuje wszystkie wygenerowane odrzucone trajektorie: czerwone oznaczają przekroczenie limitu skrętu, pomarańczowe kolizję, a fioletowe oba problemy. Tekst diagnostyczny pokazuje także liczbę kandydatów, których geometrii nie udało się w ogóle skonstruować.
-- Odrzucone krzywe są publikowane wyłącznie jako markery diagnostyczne, nie jako `/reference_path`; kontroler nie zapisuje ich jako aktywnego planu, więc usługa `/start` ich nie uruchomi.
+- Odrzucone krzywe są publikowane wyłącznie jako markery diagnostyczne na `/clothoid_reverse_controller/diagnostic_trajectories`, nie jako `/reference_path`; kontroler nie zapisuje ich jako aktywnego planu, więc usługa `/start` ich nie uruchomi.
+- Markery diagnostyczne są wysyłane dopiero po zmianie podglądu, a nie przy każdej wiadomości odometrii. RViz ma dla nich osobny display `Rejected trajectory candidates`.
 
 Po uruchomieniu najpierw wygeneruj podgląd, bez wysyłania poleceń ruchu:
 
