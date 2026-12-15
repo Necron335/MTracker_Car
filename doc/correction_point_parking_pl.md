@@ -9,8 +9,8 @@ Ta gałąź planuje parkowanie w dwóch etapach. Najpierw wyznaczany jest punkt 
 | `goal_y` | Poprzeczne przesunięcie celu w układzie jazdy wstecznej [m]. Dodatnie Y oznacza lewą stronę patrząc w kierunku cofania. |
 | `initial_yaw_deg` | Globalna początkowa orientacja nadwozia względem osi +X układu `odom` [stopnie]. Wartość jest używana do resetowania odometrii. Nie jest to kąt kamery RViz ani względny kąt początkowy względem pozycji końcowej. |
 | `constant_speed_mps` | Moduł prędkości jazdy [m/s]. |
-| `correction_clothoid_speed_mps` | Prędkość projektowa używana do wyznaczenia długości przejściowej `Lmin` w obliczeniu punktu korekcyjnego [m/s]. Nie zmienia bezpośrednio prędkości jazdy robota. |
-| `max_steering_rate_deg_s` | Maksymalna szybkość skrętu kół [°/s]. Wpływa na `Lmin` i ogranicza szybkość zmian komendy kierownicy. Należy użyć wartości zmierzonej dla serwa. |
+| `correction_clothoid_speed_mps` | Parametr zgodności ze starszymi komendami. W nowej metodzie punktu dojazdowego nie jest używany. |
+| `max_steering_rate_deg_s` | Maksymalna dopuszczalna szybkość zmiany kąta skrętu [°/s]. Planer odrzuca ścieżki, które przekraczają tę wartość; kontroler ogranicza również szybkość komendy. |
 | `arcRatio` | Stosunek długości łuku kołowego do długości klotoidy dla istniejącego generatora podwójnej klotoidy. |
 | `enable_motion` | Zezwolenie na sterowanie. Domyślnie ruch jest wyłączony. |
 
@@ -24,17 +24,17 @@ Każdy z dwóch odcinków jest sprawdzany względem minimalnego promienia, maksy
 
 ## Wybór manewru
 
-- Jeżeli punkt korekcyjny leży za początkową pozycją w kierunku jazdy wstecznej, robot cofa do punktu korekcyjnego i kontynuuje cofanie po podwójnej klotoidzie (jeden manewr).
-- Jeżeli punkt korekcyjny leży przed robotem w kierunku jazdy do przodu, robot jedzie do niego prosto, zatrzymuje się, a następnie cofa po podwójnej klotoidzie (dwa manewry).
+- Jeżeli punkt dojazdowy znajduje się za samochodem w kierunku jazdy wstecznej, pierwszy odcinek jest pokonywany do tyłu, a następnie robot kontynuuje cofanie po klotoidzie do celu.
+- Jeżeli punkt dojazdowy znajduje się przed samochodem w kierunku jazdy do przodu, pierwszy odcinek jest pokonywany do przodu po podwójnej klotoidzie. Robot zatrzymuje się w punkcie dojazdowym, po czym cofa po drugiej podwójnej klotoidzie do celu.
 
-W wariancie dwumanewrowym sterownik wymaga zmierzonego zatrzymania przed zmianą kierunku. Odcinek prosty jest sprawdzany razem z klotoidą pod kątem kolizji z przeszkodami.
+W wariancie dwumanewrowym sterownik wymaga zmierzonego zatrzymania przed zmianą kierunku. Oba odcinki są sprawdzane razem pod kątem kolizji z przeszkodami oraz ograniczeń skrętu.
 
 Punkt dojazdowy nie jest już wyznaczany z równań (22)–(26) artykułu. Zamiast tego jest ustawiany względem celu według powyższej stałej reguły. Równania (22)–(26) pozostają w module jako funkcja obliczeniowa do porównań, ale nie uczestniczą w aktywnym planowaniu.
 
 ## RViz i usługi
 
 - Zielona linia `/clothoid_reverse_controller/reference_path` przedstawia pełną trasę.
-- Pomarańczowa sfera i etykieta `Correction point` oznaczają punkt korekcyjny.
+- Pomarańczowa sfera i etykieta `Approach point` oznaczają punkt dojazdowy, ustalony względem celu.
 - Zielona sfera oznacza punkt końcowy.
 - Obrysy przeszkód i aktualna pozycja samochodu pozostają widoczne.
 - Gdy żaden kandydat nie spełnia ograniczeń, RViz pokazuje wszystkie wygenerowane odrzucone trajektorie: czerwone oznaczają przekroczenie limitu skrętu, pomarańczowe kolizję, a fioletowe oba problemy. Tekst diagnostyczny pokazuje także liczbę kandydatów, których geometrii nie udało się w ogóle skonstruować.
@@ -79,16 +79,11 @@ Domyślnie `enable_motion:=false`; podgląd można wtedy wygenerować bez napęd
 
 Przed uruchomieniem upewnij się, że rzeczywisty kierunek nadwozia zgadza się z `initial_yaw_deg`. Wartość ustawia orientację w odometrii, ale nie obraca fizycznie samochodu.
 
-## Wzory i ograniczenia
+## Geometria i ograniczenia
 
 Punkt dojazdowy jest wyznaczany względem punktu końcowego, a jego odległość wzdłużna jest dobierana z warunku minimalnego promienia skrętu. Położenie początkowe robota nie wpływa na offset punktu dojazdowego względem celu. Parametr `correction_clothoid_speed_mps` pozostał w launch dla zgodności ze starszymi komendami, ale nie służy już do wyznaczania punktu dojazdowego.
 
-W równaniu (23) publikacja drukuje `y_cl = y_r + R sin(theta_r)`, ale zastosowanie tego zapisu nie odtwarza przykładu liczbowego autorów. W kodzie użyto geometrycznego składnika `R cos(theta_r)`; równanie (26) pozostaje z kątem `alpha = acos(...) - mu + theta_Einit`. Dla przykładu z artykułu (`a=2.588 m`, `delta_max=33 deg`, `Vlongi=0.3 m/s`, `steering_rate=20 deg/s`, `theta_init=-10 deg`) wynik jest bliski `(8.17, 4.00) m`, zgodnie z wartością około `(8.2, 4.0) m`. Traktujemy więc zapis sin w równaniu (23) jako prawdopodobną literówkę w publikacji, a nie jako potwierdzony wzór.
-
-Końcowy odcinek jest generowany przez aktualny symetryczny generator podwójnej klotoidy projektu. Nadal obowiązuje jego ograniczenie kąta punktu końcowego do ±45° względem stycznej początkowej i ograniczenie minimalnego promienia wynikające z limitu skrętu. Dla geometrii poza tym zakresem podgląd zwróci błąd zamiast tworzyć niewykonalną trasę. Optymalizacja MOPSO prędkości z artykułu nie jest w tej zmianie implementowana.
-
-**Stan implementacji:** generowanie fragmentu krzywoliniowego nadal używa dotychczasowego `build_plan()`, który dopasowuje własny promień z końców i `arcRatio`. Artykuł wymaga natomiast wyznaczenia geometrii krzywych z ustalonego `Rmin` oraz równań (27)–(28). Dla niektórych punktów korekcyjnych obecny generator odrzuca wszystkie kandydaty z powodu zbyt małego promienia. Do czasu zastąpienia tego fragmentu konstrukcją z (27)–(28) nie należy uruchamiać jazdy na tej gałęzi; można jej używać wyłącznie do podglądu/diagnostyki geometrii.
-
+Oba odcinki są generowane przez istniejący symetryczny generator podwójnej klotoidy `build_plan()`. Nie jest to jeszcze dosłowna implementacja konstrukcji kątów i długości z równań (27)–(28) artykułu. Każdy z odcinków musi spełniać ograniczenie kąta punktu końcowego ±45°, minimalnego promienia wynikającego z `delta_max_deg` oraz limitu szybkości zmiany kąta skrętu. Niespełnione warianty trafiają do diagnostyki RViz, ale nigdy do aktywnego planu. Optymalizacja MOPSO prędkości z artykułu nie jest w tej zmianie implementowana.
 ## Testy
 
 ```bash
