@@ -10,11 +10,14 @@ Ta gałąź dodaje planowanie: odcinek prosty do punktu korekcyjnego, a następn
 | `goal_y` | Poprzeczne przesunięcie celu w układzie jazdy wstecznej [m]. Dodatnie Y oznacza lewą stronę patrząc w kierunku cofania. |
 | `initial_yaw_deg` | Początkowa orientacja nadwozia względem osi +X układu `odom` [stopnie]. Wartość jest również używana do ustawienia orientacji w resetowaniu odometrii. Samo ustawienie odometrii nie obraca fizycznie robota. |
 | `constant_speed_mps` | Moduł prędkości jazdy [m/s]. |
-| `correction_clothoid_speed_mps` | Prędkość używana do wyznaczenia długości przejściowej `Lmin` w obliczeniu punktu korekcyjnego [m/s]. |
+| `correction_clothoid_speed_mps` | Prędkość projektowa używana do wyznaczenia długości przejściowej `Lmin` w obliczeniu punktu korekcyjnego [m/s]. Nie zmienia bezpośrednio prędkości jazdy robota. |
+| `max_steering_rate_deg_s` | Maksymalna szybkość skrętu kół [°/s]. Wpływa na `Lmin` i ogranicza szybkość zmian komendy kierownicy. Należy użyć wartości zmierzonej dla serwa. |
 | `arcRatio` | Stosunek długości łuku kołowego do długości klotoidy dla istniejącego generatora podwójnej klotoidy. |
 | `enable_motion` | Zezwolenie na sterowanie. Domyślnie ruch jest wyłączony. |
 
 Współrzędne celu są podawane w układzie odniesienia jazdy wstecznej, a nie bezpośrednio w globalnym układzie `odom`. Początkowa orientacja z odometrii obraca całą trajektorię do świata. Przyjęto, że końcowa orientacja nadwozia jest równoległa do początkowej.
+
+Ważne: `Lmin` jest zależne od prędkości projektowej i maksymalnej szybkości skrętu. Zbyt duża zadana szybkość skrętu (czyli zbyt krótki odcinek przejściowy) może sprawić, że istniejący generator podwójnej klotoidy nie znajdzie trajektorii spełniającej minimalny promień skrętu. Wtedy `/preview` zwróci błąd i robot nie rozpocznie ruchu. Nie należy zwiększać mechanicznych limitów skrętu tylko po to, aby wymusić plan; najpierw trzeba zmierzyć szybkość serwa i sprawdzić geometrię.
 
 ## Wybór manewru
 
@@ -60,6 +63,7 @@ ros2 launch mtrackercar clothoid_reverse.launch.py \
   goal_x:=1.75 goal_y:=0.0 \
   constant_speed_mps:=0.05 \
   correction_clothoid_speed_mps:=0.05 \
+  max_steering_rate_deg_s:=45.0 \
   arcRatio:=1.0 enable_motion:=false rviz:=true
 ```
 
