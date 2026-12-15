@@ -153,6 +153,29 @@ def test_all_rejected_candidates_are_returned_for_rviz_diagnostics():
         raise AssertionError("This test geometry should be rejected")
 
 
+def test_fixed_approach_offset_does_not_depend_on_start_pose():
+    params = base_params()
+    first, *_ = build_correction_point_plan(
+        params, None, (0.0, 0.0, 0.0)
+    )
+    second, *_ = build_correction_point_plan(
+        params, None, (3.0, -2.0, math.radians(70.0))
+    )
+    first_point = first["correction_point"]
+    second_point = second["correction_point"]
+
+    assert math.isclose(
+        first_point["approach_offset_x"],
+        second_point["approach_offset_x"],
+        abs_tol=1e-10,
+    )
+    assert math.isclose(
+        first_point["approach_offset_y"],
+        second_point["approach_offset_y"],
+        abs_tol=1e-10,
+    )
+
+
 def test_initial_yaw_rotates_entire_path_and_goal():
     params = base_params()
     start = (2.0, -1.0, math.pi / 2.0)
