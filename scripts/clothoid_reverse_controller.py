@@ -783,7 +783,9 @@ class ClothoidReverseController(Node):
             pose.header = path.header
             pose.pose.position.x = float(self.path_x_world[i])
             pose.pose.position.y = float(self.path_y_world[i])
-            pose.pose.position.z = 0.0
+            # Lift the reference path slightly above RViz's z=0 grid to avoid
+            # depth-buffer z-fighting and make the path visible on the floor.
+            pose.pose.position.z = 0.025
             yaw = float(self.path_theta_world[i])
             pose.pose.orientation.z = math.sin(yaw / 2.0)
             pose.pose.orientation.w = math.cos(yaw / 2.0)
