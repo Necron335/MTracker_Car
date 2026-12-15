@@ -1,0 +1,83 @@
+# Parkowanie z automatycznym punktem korekcyjnym
+
+Ta gałąź dodaje planowanie: odcinek prosty do punktu korekcyjnego, a następnie podwójną klotoidę do punktu końcowego. Punkt końcowy jest podawany względem pozycji początkowej. Punkt korekcyjny jest wyznaczany automatycznie z geometrii opisanej w artykule IEEE Access 2023.
+
+## Parametry
+
+| Parametr | Znaczenie |
+|---|---|
+| `goal_x` | Współrzędna celu wzdłuż kierunku jazdy wstecznej, względem startu [m]. Dodatnie X oznacza kierunek przeciwny do przodu samochodu. |
+| `goal_y` | Poprzeczne przesunięcie celu w układzie jazdy wstecznej [m]. Dodatnie Y oznacza lewą stronę patrząc w kierunku cofania. |
+| `initial_yaw_deg` | Początkowa orientacja nadwozia względem osi +X układu `odom` [stopnie]. Wartość jest również używana do ustawienia orientacji w resetowaniu odometrii. Samo ustawienie odometrii nie obraca fizycznie robota. |
+| `constant_speed_mps` | Moduł prędkości jazdy [m/s]. |
+| `correction_clothoid_speed_mps` | Prędkość używana do wyznaczenia długości przejściowej `Lmin` w obliczeniu punktu korekcyjnego [m/s]. |
+| `arcRatio` | Stosunek długości łuku kołowego do długości klotoidy dla istniejącego generatora podwójnej klotoidy. |
+| `enable_motion` | Zezwolenie na sterowanie. Domyślnie ruch jest wyłączony. |
+
+Współrzędne celu są podawane w układzie odniesienia jazdy wstecznej, a nie bezpośrednio w globalnym układzie `odom`. Początkowa orientacja z odometrii obraca całą trajektorię do świata. Przyjęto, że końcowa orientacja nadwozia jest równoległa do początkowej.
+
+## Wybór manewru
+
+- Jeżeli punkt korekcyjny leży za początkową pozycją w kierunku jazdy wstecznej, robot cofa do punktu korekcyjnego i kontynuuje cofanie po podwójnej klotoidzie (jeden manewr).
+- Jeżeli punkt korekcyjny leży przed robotem w kierunku jazdy do przodu, robot jedzie do niego prosto, zatrzymuje się, a następnie cofa po podwójnej klotoidzie (dwa manewry).
+
+W wariancie dwumanewrowym sterownik wymaga zmierzonego zatrzymania przed zmianą kierunku. Odcinek prosty jest sprawdzany razem z klotoidą pod kątem kolizji z przeszkodami.
+
+## RViz i usługi
+
+- Zielona linia `/clothoid_reverse_controller/reference_path` przedstawia pełną trasę.
+- Pomarańczowa sfera i etykieta `Correction point` oznaczają punkt korekcyjny.
+- Zielona sfera oznacza punkt końcowy.
+- Obrysy przeszkód i aktualna pozycja samochodu pozostają widoczne.
+
+Po uruchomieniu najpierw wygeneruj podgląd, bez wysyłania poleceń ruchu:
+
+```bash
+ros2 service call /clothoid_reverse_controller/preview std_srvs/srv/Trigger '{}'
+```
+
+Dopiero po sprawdzeniu całej trasy w RViz uruchom:
+
+```bash
+ros2 service call /clothoid_reverse_controller/start std_srvs/srv/Trigger '{}'
+```
+
+Aby zatrzymać lub anulować:
+
+```bash
+ros2 service call /clothoid_reverse_controller/cancel std_srvs/srv/Trigger '{}'
+```
+
+## Przykład uruchomienia
+
+Przykład dla robota fizycznie ustawionego pod kątem 180° względem osi `odom +X`, z celem 1.75 m w kierunku jazdy wstecznej:
+
+```bash
+ros2 launch mtrackercar clothoid_reverse.launch.py \
+  obstacle_file:=example_recess.yaml \
+  reset_odom_x:=0.0 reset_odom_y:=0.0 \
+  initial_yaw_deg:=180.0 \
+  goal_x:=1.75 goal_y:=0.0 \
+  constant_speed_mps:=0.05 \
+  correction_clothoid_speed_mps:=0.05 \
+  arcRatio:=1.0 enable_motion:=false rviz:=true
+```
+
+Domyślnie `enable_motion:=false`; podgląd można wtedy wygenerować bez napędzania samochodu. Do jazdy trzeba ponownie uruchomić launch z `enable_motion:=true`, sprawdzić podgląd i wywołać usługę `/start`.
+
+Przed uruchomieniem upewnij się, że rzeczywisty kierunek nadwozia zgadza się z `initial_yaw_deg`. Wartość ustawia orientację w odometrii, ale nie obraca fizycznie samochodu.
+
+## Wzory i ograniczenia
+
+Punkt korekcyjny wykorzystuje konstrukcję z równań (22)-(26) dodatku artykułu: Fresnel, `Rmin`, `Lmin`, środek okręgu i numeryczne rozwiązanie równania (25). Długość `Lmin` wynika z `correction_clothoid_speed_mps`, maksymalnego kąta skrętu i maksymalnej szybkości skrętu.
+
+W artykule równanie (23) drukuje `y_cl = y_r + R sin(theta_r)`. Ten zapis nie odtwarza podanego przez autorów przykładu punktu około (8.2, 4.0) m. W implementacji użyto `R cos(theta_r)`, co odtwarza przykład numeryczny. Ta różnica jest jawnie opisana w kodzie i teście regresyjnym.
+
+Końcowy odcinek jest generowany przez aktualny symetryczny generator podwójnej klotoidy projektu. Nadal obowiązuje jego ograniczenie kąta punktu końcowego do ±45° względem stycznej początkowej i ograniczenie minimalnego promienia wynikające z limitu skrętu. Dla geometrii poza tym zakresem podgląd zwróci błąd zamiast tworzyć niewykonalną trasę. Optymalizacja MOPSO prędkości z artykułu nie jest w tej zmianie implementowana.
+
+## Testy
+
+```bash
+colcon test --packages-select mtrackercar
+colcon test-result --test-result-base build/mtrackercar --verbose
+```
