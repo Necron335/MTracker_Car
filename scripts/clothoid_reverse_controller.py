@@ -943,14 +943,24 @@ class ClothoidReverseController(Node):
         goal.ns = "goal"
         goal.id = 1001
         goal.type = Marker.SPHERE
+        has_planned_goal = (
+            self.path_x_world is not None and len(self.path_x_world) > 0
+        )
+        has_diagnostic_goal = self.diagnostic_goal_world is not None
         goal.action = (
             Marker.ADD
-            if self.path_x_world is not None and len(self.path_x_world) > 0
+            if has_planned_goal or has_diagnostic_goal
             else Marker.DELETE
         )
         if goal.action == Marker.ADD:
-            goal.pose.position.x = float(self.path_x_world[-1])
-            goal.pose.position.y = float(self.path_y_world[-1])
+            if has_planned_goal:
+                goal_x = float(self.path_x_world[-1])
+                goal_y = float(self.path_y_world[-1])
+            else:
+                goal_x = float(self.diagnostic_goal_world[0])
+                goal_y = float(self.diagnostic_goal_world[1])
+            goal.pose.position.x = goal_x
+            goal.pose.position.y = goal_y
             goal.pose.position.z = 0.10
             goal.pose.orientation.w = 1.0
             goal.scale.x = 0.09
