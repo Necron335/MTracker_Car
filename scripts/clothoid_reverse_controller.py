@@ -348,10 +348,12 @@ class ClothoidReverseController(Node):
         geometry_keys = (
             "Rmin", "Lmin", "Larc", "turnSign1", "turnSign2",
             "alphaLocal", "Rmin_allowed", "max_delta_deg", "arcRatio",
+            "r_min_first", "r_min_second", "max_steering_rate_deg_s",
         )
         summary_keys = (
             "length", "endpoint_error", "end_x", "end_y",
             "sequence1_length", "sequence2_length",
+            "approach_length", "correction_to_goal_length",
         )
         geometry = {}
         for key in geometry_keys:
@@ -1025,7 +1027,7 @@ class ClothoidReverseController(Node):
             correction_label.color.g = 0.75
             correction_label.color.b = 0.10
             correction_label.color.a = 1.0
-            correction_label.text = "Correction point"
+            correction_label.text = "Approach point"
         marker_array.markers.append(correction_label)
 
         if self.diagnostic_visualization_dirty:
