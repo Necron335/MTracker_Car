@@ -81,8 +81,16 @@ def test_initial_yaw_rotates_entire_path_and_goal():
     plan, path_x, path_y, path_yaw, _ = build_correction_point_plan(
         params, None, start
     )
-    expected_goal_x = start[0] + math.sin(start[2]) * params["goal_y"] - math.cos(start[2]) * params["goal_x"]
-    expected_goal_y = start[1] - math.cos(start[2]) * params["goal_y"] - math.sin(start[2]) * params["goal_x"]
+    expected_goal_x = (
+        start[0]
+        + math.sin(start[2]) * params["goal_y"]
+        - math.cos(start[2]) * params["goal_x"]
+    )
+    expected_goal_y = (
+        start[1]
+        - math.cos(start[2]) * params["goal_y"]
+        - math.sin(start[2]) * params["goal_x"]
+    )
     assert math.isclose(float(path_x[0]), start[0], abs_tol=1e-8)
     assert math.isclose(float(path_y[0]), start[1], abs_tol=1e-8)
     assert math.isclose(float(path_x[-1]), expected_goal_x, abs_tol=1e-4)
