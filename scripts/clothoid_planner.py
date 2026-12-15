@@ -203,10 +203,10 @@ def calculate_double_clothoid_params(
             "supports only +/-45 deg. Change theta0 or choose another path family."
         )
 
-# The reverse-path template's positive curvature bends toward -Y for
-    # the current clothoid sequence convention; invert the endpoint sign so
-    # the mirrored double sequence actually reaches the requested side.
-    turn_sign1 = -1 if y_local >= 0.0 else 1
+# Preserve the endpoint-side convention used by the proven main
+    # branch generator. The path is transformed/reversed when placed at the
+    # correction point; do not invert this template sign here.
+    turn_sign1 = 1 if y_local >= 0.0 else -1
     turn_sign2 = -turn_sign1
 
     # Same straight-line special case as the MATLAB script.
@@ -546,11 +546,11 @@ def compute_correction_point(
             return float("nan")
         cosine_argument = (y_correct - y_cl) / d_ce
         cosine_argument = max(-1.0, min(1.0, cosine_argument))
-        # Use the angle orientation consistent with the constructed circle
-        # and the paper's worked example. The printed Eq. (26) shows
-        # "-mu + theta_Einit"; that literal combination does not reproduce
-        # the stated correction point (about 8.2, 4.0 m).
-        alpha = math.acos(cosine_argument) + mu - theta_init
+        # Equation (26): alpha = acos((yEcorrect-yCl)/dCE)
+        #                    - mu + theta_Einit.
+        # With the geometric centre offset below (R*cos(theta_r)), this
+        # reproduces the paper's numerical example (about 8.2, 4.0 m).
+        alpha = math.acos(cosine_argument) - mu + theta_init
         return (
             3.0 * r1 * r1
             - d_ce * d_ce
