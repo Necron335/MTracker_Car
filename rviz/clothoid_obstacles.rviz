@@ -35,6 +35,8 @@ Visualization Manager:
         vehicle: true
         goal: true
         correction_point: true
+        invalid_trajectories: true
+        diagnostic_summary: true
   Enabled: true
   Global Options:
     Fixed Frame: odom
