@@ -181,6 +181,7 @@ class ClothoidReverseController(Node):
         self.diagnostic_paths = []
         self.diagnostic_geometry_rejections = []
         self.diagnostic_path_marker_count = 0
+        self.diagnostic_visualization_dirty = False
 
         self.phase = "ready"
         self.pose = None
@@ -692,6 +693,7 @@ class ClothoidReverseController(Node):
             self.diagnostic_goal_world = None
             self.diagnostic_paths = []
             self.diagnostic_geometry_rejections = []
+            self.diagnostic_visualization_dirty = True
             self._publish_empty_reference_path()
             self._publish_visualization()
 
@@ -722,6 +724,7 @@ class ClothoidReverseController(Node):
             self.diagnostic_goal_world = exc.goal_world
             self.diagnostic_paths = exc.diagnostic_paths
             self.diagnostic_geometry_rejections = exc.geometry_rejections
+            self.diagnostic_visualization_dirty = True
             self._publish_visualization()
             for candidate in self.diagnostic_paths:
                 self.get_logger().warning(
@@ -1017,91 +1020,94 @@ class ClothoidReverseController(Node):
             correction_label.text = "Correction point"
         marker_array.markers.append(correction_label)
 
-        # Visualize every generated candidate that was rejected. These
-        # LINE_STRIP markers are intentionally separate from /reference_path:
-        # rejected curves are diagnostics only and cannot be activated.
-        for index, candidate in enumerate(self.diagnostic_paths):
-            rejected = Marker()
-            rejected.header.frame_id = self.odom_frame or "odom"
-            rejected.header.stamp = stamp
-            rejected.ns = "invalid_trajectories"
-            rejected.id = index
-            rejected.type = Marker.LINE_STRIP
-            rejected.action = Marker.ADD
-            rejected.pose.orientation.w = 1.0
-            rejected.scale.x = 0.014
-            rejected.color.a = 0.78
-            reason_code = candidate["reason_code"]
-            if reason_code == "steering_limit":
-                rejected.color.r = 1.0
-                rejected.color.g = 0.08
-                rejected.color.b = 0.08
-            elif reason_code == "collision":
-                rejected.color.r = 1.0
-                rejected.color.g = 0.48
-                rejected.color.b = 0.02
-            else:
-                rejected.color.r = 0.78
-                rejected.color.g = 0.12
-                rejected.color.b = 1.0
-
-            for x_value, y_value in zip(candidate["x"], candidate["y"]):
-                rejected.points.append(
-                    Point(
-                        x=float(x_value),
-                        y=float(y_value),
-                        z=0.045,
+        if self.diagnostic_visualization_dirty:
+            # Visualize every generated candidate that was rejected. These
+            # LINE_STRIP markers are intentionally separate from /reference_path:
+            # rejected curves are diagnostics only and cannot be activated.
+            for index, candidate in enumerate(self.diagnostic_paths):
+                rejected = Marker()
+                rejected.header.frame_id = self.odom_frame or "odom"
+                rejected.header.stamp = stamp
+                rejected.ns = "invalid_trajectories"
+                rejected.id = index
+                rejected.type = Marker.LINE_STRIP
+                rejected.action = Marker.ADD
+                rejected.pose.orientation.w = 1.0
+                rejected.scale.x = 0.014
+                rejected.color.a = 0.78
+                reason_code = candidate["reason_code"]
+                if reason_code == "steering_limit":
+                    rejected.color.r = 1.0
+                    rejected.color.g = 0.08
+                    rejected.color.b = 0.08
+                elif reason_code == "collision":
+                    rejected.color.r = 1.0
+                    rejected.color.g = 0.48
+                    rejected.color.b = 0.02
+                else:
+                    rejected.color.r = 0.78
+                    rejected.color.g = 0.12
+                    rejected.color.b = 1.0
+    
+                for x_value, y_value in zip(candidate["x"], candidate["y"]):
+                    rejected.points.append(
+                        Point(
+                            x=float(x_value),
+                            y=float(y_value),
+                            z=0.045,
+                        )
                     )
-                )
-            marker_array.markers.append(rejected)
-
-        # Delete markers left over from a previous failed preview when the
-        # new preview has fewer rejected candidates or succeeds completely.
-        for old_id in range(
-            len(self.diagnostic_paths),
-            self.diagnostic_path_marker_count,
-        ):
-            deleted = Marker()
-            deleted.header.frame_id = self.odom_frame or "odom"
-            deleted.header.stamp = stamp
-            deleted.ns = "invalid_trajectories"
-            deleted.id = old_id
-            deleted.action = Marker.DELETE
-            marker_array.markers.append(deleted)
-        self.diagnostic_path_marker_count = len(self.diagnostic_paths)
-
-        diagnostic_summary = Marker()
-        diagnostic_summary.header.frame_id = self.odom_frame or "odom"
-        diagnostic_summary.header.stamp = stamp
-        diagnostic_summary.ns = "diagnostic_summary"
-        diagnostic_summary.id = 0
-        diagnostic_summary.type = Marker.TEXT_VIEW_FACING
-        has_diagnostics = bool(
-            self.diagnostic_paths or self.diagnostic_geometry_rejections
-        )
-        diagnostic_summary.action = (
-            Marker.ADD if has_diagnostics else Marker.DELETE
-        )
-        if has_diagnostics:
-            if self.pose is not None:
-                diagnostic_summary.pose.position.x = float(self.pose[0])
-                diagnostic_summary.pose.position.y = float(self.pose[1])
-            diagnostic_summary.pose.position.z = 0.48
-            diagnostic_summary.pose.orientation.w = 1.0
-            diagnostic_summary.scale.z = 0.075
-            diagnostic_summary.color.r = 1.0
-            diagnostic_summary.color.g = 1.0
-            diagnostic_summary.color.b = 1.0
-            diagnostic_summary.color.a = 1.0
-            diagnostic_summary.text = (
-                f"NO VALID PLAN: {len(self.diagnostic_paths)} rejected paths; "
-                "RED=steering limit, ORANGE=collision, PURPLE=both; "
-                f"{len(self.diagnostic_geometry_rejections)} candidates "
-                "could not be constructed"
+                marker_array.markers.append(rejected)
+    
+            # Delete markers left over from a previous failed preview when the
+            # new preview has fewer rejected candidates or succeeds completely.
+            for old_id in range(
+                len(self.diagnostic_paths),
+                self.diagnostic_path_marker_count,
+            ):
+                deleted = Marker()
+                deleted.header.frame_id = self.odom_frame or "odom"
+                deleted.header.stamp = stamp
+                deleted.ns = "invalid_trajectories"
+                deleted.id = old_id
+                deleted.action = Marker.DELETE
+                marker_array.markers.append(deleted)
+            self.diagnostic_path_marker_count = len(self.diagnostic_paths)
+    
+            diagnostic_summary = Marker()
+            diagnostic_summary.header.frame_id = self.odom_frame or "odom"
+            diagnostic_summary.header.stamp = stamp
+            diagnostic_summary.ns = "diagnostic_summary"
+            diagnostic_summary.id = 0
+            diagnostic_summary.type = Marker.TEXT_VIEW_FACING
+            has_diagnostics = bool(
+                self.diagnostic_paths or self.diagnostic_geometry_rejections
             )
-        marker_array.markers.append(diagnostic_summary)
-
+            diagnostic_summary.action = (
+                Marker.ADD if has_diagnostics else Marker.DELETE
+            )
+            if has_diagnostics:
+                if self.pose is not None:
+                    diagnostic_summary.pose.position.x = float(self.pose[0])
+                    diagnostic_summary.pose.position.y = float(self.pose[1])
+                diagnostic_summary.pose.position.z = 0.48
+                diagnostic_summary.pose.orientation.w = 1.0
+                diagnostic_summary.scale.z = 0.075
+                diagnostic_summary.color.r = 1.0
+                diagnostic_summary.color.g = 1.0
+                diagnostic_summary.color.b = 1.0
+                diagnostic_summary.color.a = 1.0
+                diagnostic_summary.text = (
+                    f"NO VALID PLAN: {len(self.diagnostic_paths)} rejected paths; "
+                    "RED=steering limit, ORANGE=collision, PURPLE=both; "
+                    f"{len(self.diagnostic_geometry_rejections)} candidates "
+                    "could not be constructed"
+                )
+            marker_array.markers.append(diagnostic_summary)
+    
+    
         self.marker_pub.publish(marker_array)
+        self.diagnostic_visualization_dirty = False
 
     # -------------------------- Controller -------------------------------
     def _feedback_is_fresh(self) -> None:
