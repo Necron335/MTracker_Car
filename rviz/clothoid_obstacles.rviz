@@ -35,6 +35,13 @@ Visualization Manager:
         vehicle: true
         goal: true
         correction_point: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Rejected trajectory candidates
+      Topic:
+        Value: /clothoid_reverse_controller/diagnostic_trajectories
+        Depth: 5
+      Namespaces:
         invalid_trajectories: true
         diagnostic_summary: true
   Enabled: true
