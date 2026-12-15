@@ -75,6 +75,25 @@ def test_two_manoeuvres_stop_at_correction_point_then_reverse():
     assert search["collision_free"] == 1
 
 
+def test_curved_double_clothoid_reaches_both_lateral_sides():
+    for lateral_goal in (0.5, -0.5):
+        params = base_params()
+        params["goal_y"] = lateral_goal
+        params["max_steering_rate_deg_s"] = 45.0
+        plan, path_x, path_y, _, _ = build_correction_point_plan(
+            params, None, (0.0, 0.0, 0.0)
+        )
+        assert math.isclose(
+            float(path_x[-1]), -params["goal_x"], abs_tol=1e-4
+        )
+        assert math.isclose(
+            float(path_y[-1]), -lateral_goal, abs_tol=1e-4
+        )
+        assert plan["endpoint_error"] < 1e-4
+        assert np.all(np.isfinite(path_x))
+        assert np.all(np.isfinite(path_y))
+
+
 def test_initial_yaw_rotates_entire_path_and_goal():
     params = base_params()
     start = (2.0, -1.0, math.pi / 2.0)
