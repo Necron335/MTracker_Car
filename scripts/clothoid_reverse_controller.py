@@ -23,7 +23,7 @@ import rclpy
 
 from mtrackercar.msg import CarRawCommand
 from diagnostic_msgs.msg import DiagnosticArray
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import Point, PoseStamped
 from nav_msgs.msg import Odometry, Path
 
 from rclpy.node import Node
@@ -33,7 +33,11 @@ from std_msgs.msg import Float64, String
 from std_srvs.srv import Trigger
 
 from clothoid_planner import project_pose_to_path, wrap_angle
-from obstacle_aware_planner import load_obstacles, build_correction_point_plan
+from obstacle_aware_planner import (
+    CorrectionPointPlanningError,
+    load_obstacles,
+    build_correction_point_plan,
+)
 from visualization_msgs.msg import Marker, MarkerArray
 
 
@@ -173,6 +177,10 @@ class ClothoidReverseController(Node):
         self.gear_change_started_at = 0.0
         self.gear_change_stable_since = None
         self.correction_point_world = None
+        self.diagnostic_goal_world = None
+        self.diagnostic_paths = []
+        self.diagnostic_geometry_rejections = []
+        self.diagnostic_path_marker_count = 0
 
         self.phase = "ready"
         self.pose = None
@@ -671,6 +679,22 @@ class ClothoidReverseController(Node):
             if abs(self.measured_speed) > 0.01:
                 raise ValueError("Robot must be stationary to preview a trajectory")
 
+            # A new preview replaces any previous solution or diagnostic
+            # overlay. Publish an empty reference path so RViz cannot leave a
+            # stale green path visible after the new candidate search fails.
+            self.plan = None
+            self.arc_search_info = None
+            self.plan_start_pose = None
+            self.path_x_world = None
+            self.path_y_world = None
+            self.path_theta_world = None
+            self.correction_point_world = None
+            self.diagnostic_goal_world = None
+            self.diagnostic_paths = []
+            self.diagnostic_geometry_rejections = []
+            self._publish_empty_reference_path()
+            self._publish_visualization()
+
             search_info = self._select_collision_free_plan()
             response.success = True
             correction = self.plan["correction_point"]
@@ -684,6 +708,28 @@ class ClothoidReverseController(Node):
                 f"safe candidates={search_info['collision_free']}/"
                 f"{search_info['candidates_tested']}"
             )
+            self._status(response.message)
+        except CorrectionPointPlanningError as exc:
+            # These paths deliberately violate a vehicle or obstacle
+            # constraint. Keep them out of self.plan and /reference_path.
+            self.plan = None
+            self.arc_search_info = None
+            self.plan_start_pose = None
+            self.path_x_world = None
+            self.path_y_world = None
+            self.path_theta_world = None
+            self.correction_point_world = exc.correction_point_world
+            self.diagnostic_goal_world = exc.goal_world
+            self.diagnostic_paths = exc.diagnostic_paths
+            self.diagnostic_geometry_rejections = exc.geometry_rejections
+            self._publish_visualization()
+            response.success = False
+            response.message = (
+                f"{exc}. RViz displays {len(self.diagnostic_paths)} generated "
+                "but rejected trajectories: red=steering limit, "
+                "orange=collision, purple=both. Diagnostic paths cannot be started."
+            )
+            self.get_logger().error(response.message)
             self._status(response.message)
         except ValueError as exc:
             response.success = False
@@ -772,6 +818,12 @@ class ClothoidReverseController(Node):
         response.success = True
         response.message = "Zero-speed command sent"
         return response
+
+    def _publish_empty_reference_path(self) -> None:
+        path = Path()
+        path.header.stamp = self.get_clock().now().to_msg()
+        path.header.frame_id = self.odom_frame or "odom"
+        self.path_pub.publish(path)
 
     def _publish_reference_path(self) -> None:
         path = Path()
