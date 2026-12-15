@@ -464,6 +464,7 @@ def project_pose_to_path(
         raise ValueError("Could not project odometry onto path")
     return best[1], best[0], best[2]
 
+
 def compute_correction_point(
     initial_x: float,
     initial_y: float,
