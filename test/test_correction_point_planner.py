@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for the paper-based correction-point parking planner."""
+"""Regression tests for the goal-relative fixed-approach parking planner."""
 
 import math
 import sys
