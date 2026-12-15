@@ -8,14 +8,14 @@ Ta gałąź dodaje planowanie: odcinek prosty do punktu korekcyjnego, a następn
 |---|---|
 | `goal_x` | Współrzędna celu wzdłuż kierunku jazdy wstecznej, względem startu [m]. Dodatnie X oznacza kierunek przeciwny do przodu samochodu. |
 | `goal_y` | Poprzeczne przesunięcie celu w układzie jazdy wstecznej [m]. Dodatnie Y oznacza lewą stronę patrząc w kierunku cofania. |
-| `initial_yaw_deg` | Początkowa orientacja nadwozia względem osi +X układu `odom` [stopnie]. Wartość jest również używana do ustawienia orientacji w resetowaniu odometrii. Samo ustawienie odometrii nie obraca fizycznie robota. |
+| `initial_yaw_deg` | Globalna początkowa orientacja nadwozia względem osi +X układu `odom` [stopnie]. Wartość jest używana do resetowania odometrii. Nie jest to kąt kamery RViz ani względny kąt początkowy względem pozycji końcowej. |
 | `constant_speed_mps` | Moduł prędkości jazdy [m/s]. |
 | `correction_clothoid_speed_mps` | Prędkość projektowa używana do wyznaczenia długości przejściowej `Lmin` w obliczeniu punktu korekcyjnego [m/s]. Nie zmienia bezpośrednio prędkości jazdy robota. |
 | `max_steering_rate_deg_s` | Maksymalna szybkość skrętu kół [°/s]. Wpływa na `Lmin` i ogranicza szybkość zmian komendy kierownicy. Należy użyć wartości zmierzonej dla serwa. |
 | `arcRatio` | Stosunek długości łuku kołowego do długości klotoidy dla istniejącego generatora podwójnej klotoidy. |
 | `enable_motion` | Zezwolenie na sterowanie. Domyślnie ruch jest wyłączony. |
 
-Współrzędne celu są podawane w układzie odniesienia jazdy wstecznej, a nie bezpośrednio w globalnym układzie `odom`. Początkowa orientacja z odometrii obraca całą trajektorię do świata. Przyjęto, że końcowa orientacja nadwozia jest równoległa do początkowej.
+Współrzędne celu są podawane w układzie odniesienia jazdy wstecznej, a nie bezpośrednio w globalnym układzie `odom`. Początkowa orientacja z odometrii obraca całą trajektorię do świata. Przyjęto, że końcowa orientacja nadwozia jest równoległa do początkowej, dlatego względny kąt `theta_Einit` z równania (26) wynosi w tej wersji 0°. Parametr `initial_yaw_deg` obraca cały układ parkowania względem `odom`; nie zmienia względnego kąta między pozycją początkową a końcową.
 
 Ważne: `Lmin` jest zależne od prędkości projektowej i maksymalnej szybkości skrętu. Zbyt duża zadana szybkość skrętu (czyli zbyt krótki odcinek przejściowy) może sprawić, że istniejący generator podwójnej klotoidy nie znajdzie trajektorii spełniającej minimalny promień skrętu. Wtedy `/preview` zwróci błąd i robot nie rozpocznie ruchu. Nie należy zwiększać mechanicznych limitów skrętu tylko po to, aby wymusić plan; najpierw trzeba zmierzyć szybkość serwa i sprawdzić geometrię.
 
@@ -77,9 +77,11 @@ Przed uruchomieniem upewnij się, że rzeczywisty kierunek nadwozia zgadza się 
 
 Punkt korekcyjny wykorzystuje konstrukcję z równań (22)-(26) dodatku artykułu: Fresnel, `Rmin`, `Lmin`, środek okręgu i numeryczne rozwiązanie równania (25). Długość `Lmin` wynika z `correction_clothoid_speed_mps`, maksymalnego kąta skrętu i maksymalnej szybkości skrętu.
 
-W artykule równanie (23) drukuje `y_cl = y_r + R sin(theta_r)`, a równanie (26) drukuje kąt `alpha = acos(...) - mu + theta_Einit`. Dosłowne połączenie tych znaków nie daje poprawnego środka okręgu dla małego kąta `theta_r` i nie odtwarza przykładu liczbowego autorów. Implementacja używa geometrycznego odsunięcia `R cos(theta_r)` oraz konwencji kąta `alpha = acos(...) + mu - theta_Einit`. Dla przykładu z artykułu (`a=2.588 m`, `delta_max=33 deg`, `Vlongi=3 m/s`, `steering_rate=20 deg/s`, `theta_init=-10 deg`) wynik jest bliski `(8.23, 3.99) m`, zgodnie z opublikowaną wartością około `(8.2, 4.0) m`. Promień obliczany jest z dokładnej zależności rowerowej `Rmin=wheelbase/tan(delta_max)`; artykuł podaje przybliżenie `wheelbase/delta_max`.
+W równaniu (23) publikacja drukuje `y_cl = y_r + R sin(theta_r)`, ale zastosowanie tego zapisu nie odtwarza przykładu liczbowego autorów. W kodzie użyto geometrycznego składnika `R cos(theta_r)`; równanie (26) pozostaje z kątem `alpha = acos(...) - mu + theta_Einit`. Dla przykładu z artykułu (`a=2.588 m`, `delta_max=33 deg`, `Vlongi=3 m/s`, `steering_rate=20 deg/s`, `theta_init=-10 deg`) wynik jest bliski `(8.17, 4.00) m`, zgodnie z wartością około `(8.2, 4.0) m`. Traktujemy więc zapis sin w równaniu (23) jako prawdopodobną literówkę w publikacji, a nie jako potwierdzony wzór.
 
 Końcowy odcinek jest generowany przez aktualny symetryczny generator podwójnej klotoidy projektu. Nadal obowiązuje jego ograniczenie kąta punktu końcowego do ±45° względem stycznej początkowej i ograniczenie minimalnego promienia wynikające z limitu skrętu. Dla geometrii poza tym zakresem podgląd zwróci błąd zamiast tworzyć niewykonalną trasę. Optymalizacja MOPSO prędkości z artykułu nie jest w tej zmianie implementowana.
+
+**Stan implementacji:** generowanie fragmentu krzywoliniowego nadal używa dotychczasowego `build_plan()`, który dopasowuje własny promień z końców i `arcRatio`. Artykuł wymaga natomiast wyznaczenia geometrii krzywych z ustalonego `Rmin` oraz równań (27)–(28). Dla niektórych punktów korekcyjnych obecny generator odrzuca wszystkie kandydaty z powodu zbyt małego promienia. Do czasu zastąpienia tego fragmentu konstrukcją z (27)–(28) nie należy uruchamiać jazdy na tej gałęzi; można jej używać wyłącznie do podglądu/diagnostyki geometrii.
 
 ## Testy
 
