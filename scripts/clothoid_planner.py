@@ -264,8 +264,17 @@ def wrap_angle(angle: float) -> float:
     return math.atan2(math.sin(angle), math.cos(angle))
 
 
-def build_plan(p: Dict[str, float]) -> Dict[str, np.ndarray | float | int]:
+def build_plan(
+    p: Dict[str, float],
+    enforce_vehicle_limits: bool = True,
+) -> Dict[str, np.ndarray | float | int]:
     """Build the reverse path and steering/speed profiles from endpoint data.
+
+    Set enforce_vehicle_limits=False only for offline diagnostics. It allows
+    construction of a mathematically valid candidate even when its curvature
+    exceeds the physical steering limit; such a candidate must never be sent
+    to the motion controller.
+
 
     Required inputs: wheelbase, delta_max_deg, ds, x0, y0, xf, yf, theta0,
     arcRatio and constant_speed_mps.  Rmin/Lmin/Larc/turn signs are calculated
@@ -309,12 +318,15 @@ def build_plan(p: Dict[str, float]) -> Dict[str, np.ndarray | float | int]:
 
     delta_max = math.radians(delta_max_deg)
     minimum_allowed_radius = wheelbase / math.tan(delta_max)
-    if math.isfinite(r_min) and r_min + 1e-12 < minimum_allowed_radius:
+    if (
+        enforce_vehicle_limits
+        and math.isfinite(r_min)
+        and r_min + 1e-12 < minimum_allowed_radius
+    ):
         raise ValueError(
             f"The calculated Rmin={r_min:.4f} m is below the vehicle limit "
             f"Rmin_allowed={minimum_allowed_radius:.4f} m. Move the endpoint, "
-            "change theta0/arcRatio or increase the steering limit only after "
-            "checking the hardware."
+            "change the path geometry; do not exceed the hardware steering limit."
         )
 
     if math.isinf(r_min):
@@ -368,7 +380,7 @@ def build_plan(p: Dict[str, float]) -> Dict[str, np.ndarray | float | int]:
     # hence the physical virtual-front-wheel angle is -atan(wheelbase*kappa).
     delta = -np.arctan(wheelbase * kappa)
     max_delta_deg = math.degrees(float(np.max(np.abs(delta))))
-    if max_delta_deg > delta_max_deg + 1e-7:
+    if enforce_vehicle_limits and max_delta_deg > delta_max_deg + 1e-7:
         raise ValueError("Generated path exceeds delta_max_deg")
 
     speed_profile = np.full_like(s, -constant_speed, dtype=float)
