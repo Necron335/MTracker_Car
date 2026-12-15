@@ -62,12 +62,12 @@ def generate_launch_description():
         DeclareLaunchArgument("ds", default_value="0.01"),
         DeclareLaunchArgument(
             "goal_x",
-            default_value="2.5",
+            default_value="1.75",
             description="End point relative to the start in reverse-travel coordinates (+X points backward)",
         ),
         DeclareLaunchArgument(
             "goal_y",
-            default_value="2.0",
+            default_value="0.0",
             description="End point lateral offset in reverse-travel coordinates (+Y is left)",
         ),
         DeclareLaunchArgument("correction_clothoid_speed_mps", default_value="0.05"),
