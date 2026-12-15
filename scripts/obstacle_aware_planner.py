@@ -498,11 +498,6 @@ def build_correction_point_plan(
     # +X points opposite the vehicle body-forward direction.
     correction_local_x = goal_x - approach_dx
     correction_local_y = goal_y - approach_dy
-    correction_from_start_body = (
-        -correction_local_x,
-        -correction_local_y,
-    )
-
     reverse_yaw = yaw + math.pi
     cosine = math.cos(reverse_yaw)
     sine = math.sin(reverse_yaw)
