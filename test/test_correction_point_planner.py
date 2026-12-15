@@ -10,7 +10,10 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from clothoid_planner import compute_correction_point  # noqa: E402
-from obstacle_aware_planner import build_correction_point_plan  # noqa: E402
+from obstacle_aware_planner import (  # noqa: E402
+    CorrectionPointPlanningError,
+    build_correction_point_plan,
+)
 
 
 def base_params():
@@ -92,6 +95,44 @@ def test_curved_double_clothoid_reaches_both_lateral_sides():
         assert plan["endpoint_error"] < 1e-4
         assert np.all(np.isfinite(path_x))
         assert np.all(np.isfinite(path_y))
+
+
+def test_all_rejected_candidates_are_returned_for_rviz_diagnostics():
+    params = base_params()
+    params.update(
+        {
+            "goal_x": 1.75,
+            "goal_y": -0.2,
+            "max_steering_rate_deg_s": 14.8,
+        }
+    )
+    empty_obstacles = {"frame_id": "odom", "rectangles": []}
+
+    try:
+        build_correction_point_plan(
+            params,
+            empty_obstacles,
+            (0.0, 0.0, math.pi),
+            arc_ratio_min=0.10,
+            arc_ratio_max=3.00,
+            arc_ratio_step=0.05,
+        )
+    except CorrectionPointPlanningError as exc:
+        assert len(exc.diagnostic_paths) > 0
+        assert exc.correction_point_world is not None
+        assert exc.goal_world is not None
+        for candidate in exc.diagnostic_paths:
+            assert len(candidate["x"]) == len(candidate["y"])
+            assert len(candidate["x"]) > 2
+            assert np.all(np.isfinite(candidate["x"]))
+            assert np.all(np.isfinite(candidate["y"]))
+            assert candidate["reason_code"] in {
+                "steering_limit",
+                "collision",
+                "steering_and_collision",
+            }
+    else:
+        raise AssertionError("This test geometry should be rejected")
 
 
 def test_initial_yaw_rotates_entire_path_and_goal():
