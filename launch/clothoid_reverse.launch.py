@@ -3,7 +3,11 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
+from launch.substitutions import (
+    LaunchConfiguration,
+    PathJoinSubstitution,
+    PythonExpression,
+)
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
@@ -47,7 +51,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "initial_yaw_deg",
             default_value="0.0",
-            description="Initial vehicle yaw relative to odom +X, in degrees; vehicle must physically have this heading",
+            description=(
+                "Initial vehicle yaw relative to odom +X, in degrees; "
+                "vehicle must physically have this heading"
+            ),
         ),
         DeclareLaunchArgument("arc_ratio_search_min", default_value="0.10"),
         DeclareLaunchArgument("arc_ratio_search_max", default_value="3.00"),
@@ -64,12 +71,18 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "goal_x",
             default_value="1.75",
-            description="End point relative to the start in reverse-travel coordinates (+X points backward)",
+            description=(
+                "End point relative to the start in reverse-travel coordinates "
+                "(+X points backward)"
+            ),
         ),
         DeclareLaunchArgument(
             "goal_y",
             default_value="0.0",
-            description="End point lateral offset in reverse-travel coordinates (+Y is left)",
+            description=(
+                "End point lateral offset in reverse-travel coordinates "
+                "(+Y is left)"
+            ),
         ),
         DeclareLaunchArgument("correction_clothoid_speed_mps", default_value="0.05"),
         DeclareLaunchArgument("arcRatio", default_value="1.0"),
@@ -136,7 +149,9 @@ def generate_launch_description():
                 "goal_x": _float_argument("goal_x"),
                 "goal_y": _float_argument("goal_y"),
                 "initial_yaw_deg": _float_argument("initial_yaw_deg"),
-                "correction_clothoid_speed_mps": _float_argument("correction_clothoid_speed_mps"),
+                "correction_clothoid_speed_mps": _float_argument(
+                    "correction_clothoid_speed_mps"
+                ),
                 "arcRatio": _float_argument("arcRatio"),
                 "obstacle_file": default_obstacles,
                 "arc_ratio_search_min": _float_argument("arc_ratio_search_min"),
