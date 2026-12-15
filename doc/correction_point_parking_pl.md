@@ -1,6 +1,8 @@
-# Parkowanie z automatycznym punktem korekcyjnym
+# Parkowanie z automatycznym punktem dojazdowym
 
 Ta gałąź planuje parkowanie w dwóch etapach. Najpierw wyznaczany jest punkt dojazdowy o stałym położeniu względem punktu końcowego. Następnie generowana jest klotoida łącząca punkt dojazdowy z celem. Dopiero potem planer wyznacza ścieżkę od aktualnej pozycji robota do punktu dojazdowego. Obydwie części mają wspólną styczną i są sprawdzane razem pod kątem ograniczeń pojazdu oraz kolizji.
+
+
 ## Parametry
 
 | Parametr | Znaczenie |
@@ -68,7 +70,7 @@ ros2 launch mtrackercar clothoid_reverse.launch.py \
   obstacle_file:=example_recess.yaml \
   reset_odom_x:=0.0 reset_odom_y:=0.0 \
   initial_yaw_deg:=180.0 \
-  goal_x:=1.75 goal_y:=0.0 \
+  goal_x:=1.75 goal_y:=-0.2 \
   constant_speed_mps:=0.05 \
   correction_clothoid_speed_mps:=0.05 \
   max_steering_rate_deg_s:=45.0 \
@@ -84,6 +86,8 @@ Przed uruchomieniem upewnij się, że rzeczywisty kierunek nadwozia zgadza się 
 Punkt dojazdowy jest wyznaczany względem punktu końcowego, a jego odległość wzdłużna jest dobierana z warunku minimalnego promienia skrętu. Położenie początkowe robota nie wpływa na offset punktu dojazdowego względem celu. Parametr `correction_clothoid_speed_mps` pozostał w launch dla zgodności ze starszymi komendami, ale nie służy już do wyznaczania punktu dojazdowego.
 
 Oba odcinki są generowane przez istniejący symetryczny generator podwójnej klotoidy `build_plan()`. Nie jest to jeszcze dosłowna implementacja konstrukcji kątów i długości z równań (27)–(28) artykułu. Każdy z odcinków musi spełniać ograniczenie kąta punktu końcowego ±45°, minimalnego promienia wynikającego z `delta_max_deg` oraz limitu szybkości zmiany kąta skrętu. Niespełnione warianty trafiają do diagnostyki RViz, ale nigdy do aktywnego planu. Optymalizacja MOPSO prędkości z artykułu nie jest w tej zmianie implementowana.
+
+
 ## Testy
 
 ```bash
