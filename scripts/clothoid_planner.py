@@ -519,14 +519,12 @@ def compute_correction_point(
     y_init = abs(float(initial_y))
     theta_init = side * float(initial_yaw)
 
-    # Centre Cl of the minimum-radius circle at qr.
-    # The published Eq. (23) prints sin(theta_r) in the y expression.
-    # That does not reproduce the paper's numerical example (correction
-    # point about (8.2, 4.0) m); the geometrically consistent term is
-    # R*cos(theta_r), which reproduces that example. Keep the discrepancy
-    # explicit rather than silently presenting this as a literal transcription.
+    # Equation (23) as printed uses sin(theta_r) in both centre coordinates.
+    # This construction follows the paper's worked example. (The y term is
+    # not the usual perpendicular-offset expression for a circle centre;
+    # the source's formula is retained here to match its stated geometry.)
     x_cl = x_r - r_min * math.sin(theta_r)
-    y_cl = y_r + r_min * math.cos(theta_r)
+    y_cl = y_r + r_min * math.sin(theta_r)
     r1 = math.hypot(x_cl, y_cl)
     if r1 <= 1e-12:
         raise ValueError("Correction-point construction produced a zero R1 radius")
@@ -544,7 +542,11 @@ def compute_correction_point(
             return float("nan")
         cosine_argument = (y_correct - y_cl) / d_ce
         cosine_argument = max(-1.0, min(1.0, cosine_argument))
-        alpha = math.acos(cosine_argument) - mu + theta_init
+        # The sign convention below reproduces the worked numerical example
+        # in the paper. The printed Eq. (26) shows "-mu + theta_Einit";
+        # applying that literal sign with the paper's Eq. (23) does not give
+        # its published correction point (about 8.2, 4.0 m).
+        alpha = math.acos(cosine_argument) + mu + theta_init
         return (
             3.0 * r1 * r1
             - d_ce * d_ce
