@@ -363,6 +363,11 @@ class ClothoidReverseController(Node):
             ),
             "computed_geometry": geometry,
             "plan_summary": summary,
+            "correction_point": self.plan.get("correction_point"),
+            "maneuver_count": self.plan.get("maneuver_count"),
+            "first_segment_direction": self.plan.get("first_segment_direction"),
+            "straight_length_m": self.plan.get("straight_length"),
+            "gear_change_s": self.plan.get("gear_change_s"),
             "arc_ratio_search": self.arc_search_info,
         }
         self.metadata_pub.publish(String(data=json.dumps(
@@ -439,7 +444,7 @@ class ClothoidReverseController(Node):
                     self.gear_change_pending
                     and not self.gear_change_done
                     and self.gear_change_s is not None
-                    and self.current_s < self.gear_change_s - 0.01
+                    and self.current_s < self.gear_change_s - 1e-4
                 )
                 if expected_forward and speed < -0.03:
                     raise ValueError("Robot is moving backward while forward approach was requested")
@@ -479,7 +484,7 @@ class ClothoidReverseController(Node):
             self.gear_change_pending
             and not self.gear_change_done
             and self.gear_change_s is not None
-            and projected_s < self.gear_change_s - 0.01
+            and projected_s < self.gear_change_s - 1e-4
         )
         signed_longitudinal = dx * math.cos(previous_yaw) + dy * math.sin(previous_yaw)
         if step > 0.004:
@@ -868,6 +873,51 @@ class ClothoidReverseController(Node):
             goal.color.b = 0.20
             goal.color.a = 1.0
         marker_array.markers.append(goal)
+
+        correction = Marker()
+        correction.header.frame_id = self.odom_frame or "odom"
+        correction.header.stamp = stamp
+        correction.ns = "correction_point"
+        correction.id = 1002
+        correction.type = Marker.SPHERE
+        correction.action = (
+            Marker.ADD if self.correction_point_world is not None else Marker.DELETE
+        )
+        if self.correction_point_world is not None:
+            correction.pose.position.x = float(self.correction_point_world[0])
+            correction.pose.position.y = float(self.correction_point_world[1])
+            correction.pose.position.z = 0.12
+            correction.pose.orientation.w = 1.0
+            correction.scale.x = 0.14
+            correction.scale.y = 0.14
+            correction.scale.z = 0.14
+            correction.color.r = 1.0
+            correction.color.g = 0.65
+            correction.color.b = 0.05
+            correction.color.a = 1.0
+        marker_array.markers.append(correction)
+
+        correction_label = Marker()
+        correction_label.header.frame_id = self.odom_frame or "odom"
+        correction_label.header.stamp = stamp
+        correction_label.ns = "correction_point"
+        correction_label.id = 1003
+        correction_label.type = Marker.TEXT_VIEW_FACING
+        correction_label.action = (
+            Marker.ADD if self.correction_point_world is not None else Marker.DELETE
+        )
+        if self.correction_point_world is not None:
+            correction_label.pose.position.x = float(self.correction_point_world[0])
+            correction_label.pose.position.y = float(self.correction_point_world[1])
+            correction_label.pose.position.z = 0.30
+            correction_label.pose.orientation.w = 1.0
+            correction_label.scale.z = 0.10
+            correction_label.color.r = 1.0
+            correction_label.color.g = 0.75
+            correction_label.color.b = 0.10
+            correction_label.color.a = 1.0
+            correction_label.text = "Correction point"
+        marker_array.markers.append(correction_label)
 
         self.marker_pub.publish(marker_array)
 
