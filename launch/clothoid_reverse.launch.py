@@ -58,6 +58,7 @@ def generate_launch_description():
         DeclareLaunchArgument("wheelbase", default_value="0.190"),
         DeclareLaunchArgument("wheel_radius", default_value="0.033"),
         DeclareLaunchArgument("delta_max_deg", default_value="14.9"),
+        DeclareLaunchArgument("max_steering_rate_deg_s", default_value="45.0"),
         DeclareLaunchArgument("max_steering_angle_rad", default_value="0.26"),
         DeclareLaunchArgument("ds", default_value="0.01"),
         DeclareLaunchArgument(
@@ -129,6 +130,7 @@ def generate_launch_description():
                 "wheelbase": _float_argument("wheelbase"),
                 "wheel_radius": _float_argument("wheel_radius"),
                 "delta_max_deg": _float_argument("delta_max_deg"),
+                "max_steering_rate_deg_s": _float_argument("max_steering_rate_deg_s"),
                 "max_steering_angle_rad": _float_argument("max_steering_angle_rad"),
                 "ds": _float_argument("ds"),
                 "goal_x": _float_argument("goal_x"),
