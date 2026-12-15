@@ -52,8 +52,8 @@ class ClothoidReverseController(Node):
             # Goal is relative to the starting rear axle in the reverse-path frame:
             # +X points opposite the vehicle's forward direction.
             "ds": 0.01,
-            "goal_x": 2.5,
-            "goal_y": 2.0,
+            "goal_x": 1.75,
+            "goal_y": 0.0,
             "initial_yaw_deg": 0.0,
             "correction_clothoid_speed_mps": 0.05,
             "arcRatio": 1.0,
