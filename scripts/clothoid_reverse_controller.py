@@ -846,6 +846,33 @@ class ClothoidReverseController(Node):
             vehicle.color.a = 0.90
         marker_array.markers.append(vehicle)
 
+        # A plain rectangular vehicle marker is visually unchanged by a
+        # 180-degree yaw rotation. Add an arrow so the body heading is clear.
+        heading = Marker()
+        heading.header.frame_id = self.odom_frame or "odom"
+        heading.header.stamp = stamp
+        heading.ns = "vehicle"
+        heading.id = 1004
+        heading.type = Marker.ARROW
+        heading.action = (
+            Marker.ADD if self.pose is not None else Marker.DELETE
+        )
+        if self.pose is not None:
+            x, y, yaw = self.pose
+            heading.pose.position.x = float(x)
+            heading.pose.position.y = float(y)
+            heading.pose.position.z = 0.12
+            heading.pose.orientation.z = math.sin(yaw / 2.0)
+            heading.pose.orientation.w = math.cos(yaw / 2.0)
+            heading.scale.x = 0.24
+            heading.scale.y = 0.045
+            heading.scale.z = 0.07
+            heading.color.r = 1.0
+            heading.color.g = 0.75
+            heading.color.b = 0.05
+            heading.color.a = 1.0
+        marker_array.markers.append(heading)
+
         goal = Marker()
         goal.header.frame_id = self.odom_frame or "odom"
         goal.header.stamp = stamp
