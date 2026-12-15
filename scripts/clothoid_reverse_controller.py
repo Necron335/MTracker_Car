@@ -444,7 +444,9 @@ class ClothoidReverseController(Node):
                     self.gear_change_pending and not self.gear_change_done
                 )
                 if expected_forward and speed < -0.03:
-                    raise ValueError("Robot is moving backward while forward approach was requested")
+                    raise ValueError(
+                        "Robot is moving backward while forward approach was requested"
+                    )
                 if not expected_forward and speed > 0.03:
                     raise ValueError("Robot is moving forward while reverse motion was requested")
         except ValueError as exc:
