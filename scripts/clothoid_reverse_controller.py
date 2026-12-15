@@ -380,7 +380,7 @@ class ClothoidReverseController(Node):
             "correction_point": self.plan.get("correction_point"),
             "maneuver_count": self.plan.get("maneuver_count"),
             "first_segment_direction": self.plan.get("first_segment_direction"),
-            "straight_length_m": self.plan.get("straight_length"),
+            "approach_length_m": self.plan.get("approach_length"),
             "gear_change_s": self.plan.get("gear_change_s"),
             "arc_ratio_search": self.arc_search_info,
         }
@@ -826,7 +826,8 @@ class ClothoidReverseController(Node):
                 f"length={self.path_length:.2f} m, "
                 f"safe candidates={search_info['collision_free']}/"
                 f"{search_info['candidates_tested']}, "
-                f"speed={-self.constant_speed:.2f} m/s"
+                f"first direction={self.plan['first_segment_direction']}, "
+                f"reverse speed={-self.constant_speed:.2f} m/s"
             )
             self._status(response.message)
         except ValueError as exc:
