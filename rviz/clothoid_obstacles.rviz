@@ -34,6 +34,7 @@ Visualization Manager:
         obstacles: true
         vehicle: true
         goal: true
+        correction_point: true
   Enabled: true
   Global Options:
     Fixed Frame: odom
