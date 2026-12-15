@@ -36,7 +36,9 @@ def test_correction_point_reproduces_paper_example():
         initial_yaw=math.radians(-10.0),
         wheelbase=2.588,
         delta_max_deg=33.0,
-        clothoid_speed_mps=0.3,
+        # The paper's correction-point equation uses Vlongi=Vmax=3 m/s,
+        # not the separately optimized Vclothoid=0.3 m/s.
+        clothoid_speed_mps=3.0,
         max_steering_rate_deg_s=20.0,
     )
     assert math.isclose(result["correction_x"], 8.2, abs_tol=0.05)
