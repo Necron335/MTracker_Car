@@ -26,6 +26,8 @@ Ważne: `Lmin` jest zależne od prędkości projektowej i maksymalnej szybkości
 
 W wariancie dwumanewrowym sterownik wymaga zmierzonego zatrzymania przed zmianą kierunku. Odcinek prosty jest sprawdzany razem z klotoidą pod kątem kolizji z przeszkodami.
 
+Generator miał odwrócony znak pierwszego skrętu dla celu z niezerowym przesunięciem poprzecznym: wygenerowana krzywa kończyła się po przeciwnej stronie niż zadany punkt, przez co wszystkie kandydaty były odrzucane jako geometrycznie niepoprawne. W aktualnej gałęzi znak został skorygowany, a test regresyjny sprawdza cele po obu stronach osi.
+
 ## RViz i usługi
 
 - Zielona linia `/clothoid_reverse_controller/reference_path` przedstawia pełną trasę.
