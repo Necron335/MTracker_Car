@@ -203,7 +203,10 @@ def calculate_double_clothoid_params(
             "supports only +/-45 deg. Change theta0 or choose another path family."
         )
 
-    turn_sign1 = 1 if y_local >= 0.0 else -1
+# The reverse-path template's positive curvature bends toward -Y for
+    # the current clothoid sequence convention; invert the endpoint sign so
+    # the mirrored double sequence actually reaches the requested side.
+    turn_sign1 = -1 if y_local >= 0.0 else 1
     turn_sign2 = -turn_sign1
 
     # Same straight-line special case as the MATLAB script.
