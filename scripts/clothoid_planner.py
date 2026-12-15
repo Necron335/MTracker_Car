@@ -463,3 +463,166 @@ def project_pose_to_path(
     if best is None:
         raise ValueError("Could not project odometry onto path")
     return best[1], best[0], best[2]
+
+def compute_correction_point(
+    initial_x: float,
+    initial_y: float,
+    initial_yaw: float,
+    wheelbase: float,
+    delta_max_deg: float,
+    clothoid_speed_mps: float,
+    max_steering_rate_deg_s: float,
+) -> Dict[str, float]:
+    """Compute the correction point using equations (22)-(26) of the paper.
+
+    Coordinates are expressed in a goal-centred frame whose +X axis is the
+    final vehicle heading. initial_x and initial_y are the initial rear-axle
+    coordinates in that frame. initial_yaw is the initial heading relative
+    to the final heading.
+
+    The root of equation (25) is searched on the physically relevant x >= 0
+    branch. The paper's example uses this branch (e.g. (8.2, 4.0) m).
+    """
+    values = (
+        initial_x, initial_y, initial_yaw, wheelbase, delta_max_deg,
+        clothoid_speed_mps, max_steering_rate_deg_s,
+    )
+    if not all(math.isfinite(float(value)) for value in values):
+        raise ValueError("Correction-point inputs must be finite")
+    if wheelbase <= 0.0:
+        raise ValueError("wheelbase must be positive")
+    if not 0.0 < delta_max_deg < 45.0:
+        raise ValueError("delta_max_deg must be between 0 and 45 degrees")
+    if clothoid_speed_mps <= 0.0:
+        raise ValueError("clothoid_speed_mps must be positive")
+    if max_steering_rate_deg_s <= 0.0:
+        raise ValueError("max_steering_rate_deg_s must be positive")
+
+    # Equation (2), using the exact bicycle-model relation tan(delta).
+    delta_max = math.radians(float(delta_max_deg))
+    steering_rate = math.radians(float(max_steering_rate_deg_s))
+    r_min = float(wheelbase) / math.tan(delta_max)
+
+    # Section II: Lmin = Vlongi * tmin, tmin = delta_max / steering_rate.
+    l_min = float(clothoid_speed_mps) * delta_max / steering_rate
+    a_min = math.sqrt(r_min * l_min)
+
+    # Equation (22): point qr on the clothoid at travelled distance Lmin.
+    fresnel_u = a_min / (r_min * math.sqrt(math.pi))
+    fresnel_c, fresnel_s = _fresnel_cs_numeric(np.asarray([fresnel_u]))
+    x_r = a_min * math.sqrt(math.pi) * float(fresnel_c[0])
+    y_r = a_min * math.sqrt(math.pi) * float(fresnel_s[0])
+    theta_r = (a_min * a_min) / (2.0 * r_min * r_min)
+
+    # Reflect the construction for a parking slot on the other side.
+    side = 1.0 if float(initial_y) >= 0.0 else -1.0
+    y_init = abs(float(initial_y))
+    theta_init = side * float(initial_yaw)
+
+    # Equation (23): centre Cl of the minimum-radius circle at qr.
+    x_cl = x_r - r_min * math.sin(theta_r)
+    y_cl = y_r + r_min * math.cos(theta_r)
+    r1 = math.hypot(x_cl, y_cl)
+    if r1 <= 1e-12:
+        raise ValueError("Correction-point construction produced a zero R1 radius")
+    # Equation (24): mu = atan(xcl / ycl), expressed robustly by atan2.
+    mu = math.atan2(x_cl, y_cl)
+
+    # Equations (25)-(26). Ecorrect lies on the straight line through the
+    # initial pose with heading theta_init.
+    def residual(x_correct: float) -> float:
+        y_correct = y_init - (
+            float(initial_x) - x_correct
+        ) * math.tan(theta_init)
+        d_ce = math.hypot(x_cl - x_correct, y_cl - y_correct)
+        if d_ce <= 1e-12:
+            return float("nan")
+        cosine_argument = (y_correct - y_cl) / d_ce
+        cosine_argument = max(-1.0, min(1.0, cosine_argument))
+        alpha = math.acos(cosine_argument) - mu + theta_init
+        return (
+            3.0 * r1 * r1
+            - d_ce * d_ce
+            + 2.0 * d_ce * r1 * math.cos(alpha)
+        )
+
+    # The paper's correction point is on the positive-x branch. Scan for
+    # sign changes, then use bisection; this avoids adding a SciPy dependency.
+    max_x = max(
+        20.0 * r1,
+        abs(float(initial_x)) + 10.0 * r1 + 1.0,
+        y_init + 10.0 * r1 + 1.0,
+    )
+    sample_count = 40000
+    xs = np.linspace(0.0, max_x, sample_count + 1)
+    roots = []
+    x_left = float(xs[0])
+    f_left = residual(x_left)
+    if math.isfinite(f_left) and abs(f_left) <= 1e-10:
+        roots.append(x_left)
+
+    for x_right_value in xs[1:]:
+        x_right = float(x_right_value)
+        f_right = residual(x_right)
+        if math.isfinite(f_left) and math.isfinite(f_right):
+            if abs(f_right) <= 1e-10:
+                roots.append(x_right)
+            elif f_left * f_right < 0.0:
+                lo, hi = x_left, x_right
+                flo = f_left
+                for _ in range(80):
+                    mid = 0.5 * (lo + hi)
+                    fmid = residual(mid)
+                    if not math.isfinite(fmid):
+                        break
+                    if abs(fmid) <= 1e-12 or hi - lo <= 1e-10:
+                        lo = hi = mid
+                        break
+                    if flo * fmid <= 0.0:
+                        hi = mid
+                    else:
+                        lo = mid
+                        flo = fmid
+                roots.append(0.5 * (lo + hi))
+        x_left = x_right
+        f_left = f_right
+
+    # Remove duplicates caused by a root landing exactly on a scan sample.
+    unique_roots = []
+    for root in sorted(roots):
+        if root >= -1e-9 and (
+            not unique_roots or abs(root - unique_roots[-1]) > 1e-5
+        ):
+            unique_roots.append(max(0.0, root))
+    if not unique_roots:
+        raise ValueError(
+            "The paper's correction-point equation has no solution on x >= 0 "
+            "for this endpoint and vehicle geometry. Change the goal or "
+            "vehicle/steering parameters."
+        )
+
+    # The positive branch is the parking-side solution; if more than one
+    # positive root exists, choose the one nearest the initial rear axle.
+    x_correct = min(
+        unique_roots, key=lambda value: abs(value - float(initial_x))
+    )
+    y_correct_mirrored = y_init - (
+        float(initial_x) - x_correct
+    ) * math.tan(theta_init)
+    y_correct = side * y_correct_mirrored
+
+    return {
+        "correction_x": float(x_correct),
+        "correction_y": float(y_correct),
+        "Rmin": float(r_min),
+        "Lmin": float(l_min),
+        "Amin": float(a_min),
+        "x_r": float(x_r),
+        "y_r": float(side * y_r),
+        "theta_r": float(side * theta_r),
+        "x_cl": float(x_cl),
+        "y_cl": float(side * y_cl),
+        "R1": float(r1),
+        "mu": float(side * mu),
+        "residual": float(residual(x_correct)),
+    }
