@@ -377,22 +377,26 @@ def _minimum_straight_approach_distance(
     step: float,
     radius_margin: float = 1.05,
 ) -> float:
-    """Find the smallest forward straight staging distance meeting Rmin.
+    """Find the smallest rearward straight distance meeting the Rmin limit.
 
-    The correction point is constrained to the initial vehicle longitudinal
-    axis. In the reverse-travel frame it is (-distance, 0), so the final
-    reverse clothoid starts after a straight forward approach and has endpoint
-    (goal_x + distance, goal_y).
+    The correction point lies behind the vehicle on its initial longitudinal
+    axis. In reverse-travel coordinates it is (+distance, 0), so the remaining
+    reverse clothoid ends at (goal_x - distance, goal_y).
     """
     if max_distance <= 0.0 or step <= 0.0 or radius_margin < 1.0:
-        raise ValueError("Invalid straight-approach search settings")
+        raise ValueError("Invalid rearward correction-point search settings")
+    if goal_x <= 0.0:
+        raise ValueError(
+            "A correction point behind the robot must lie before the goal "
+            "in reverse-travel coordinates; goal_x must be positive"
+        )
 
     target_radius = minimum_radius * radius_margin
 
     def radius_at(distance: float) -> float:
         geometry = calculate_double_clothoid_params(
             (0.0, 0.0),
-            (float(goal_x + distance), float(goal_y)),
+            (float(goal_x - distance), float(goal_y)),
             0.0,
             float(arc_ratio),
         )
@@ -711,9 +715,19 @@ def build_correction_point_plan(
         direct_plan["collision_search"] = direct_search
         return direct_plan, direct_x, direct_y, direct_yaw, direct_search
 
-    # Fallback: the correction point must lie on the initial vehicle's
-    # longitudinal axis. The first segment is strictly straight and forward;
-    # only the second segment is a double-clothoid reverse manoeuvre.
+    # Fallback: the correction point lies behind the vehicle on its
+    # initial longitudinal axis. The first segment is a straight reverse
+    # drive; the second double-clothoid continues reversing in the same gear.
+    # Do not let the correction point pass the goal in reverse coordinates.
+    fallback_max_distance = min(
+        approach_search_max_m,
+        goal_x - approach_search_step_m,
+    )
+    if fallback_max_distance <= 0.0:
+        raise ValueError(
+            "The goal is too close to place a correction point behind the "
+            "robot while keeping it before the endpoint"
+        )
     correction_point_world = None
     fallback_feasible = []
     fallback_diagnostic_paths = []
@@ -733,7 +747,7 @@ def build_correction_point_plan(
                 goal_y,
                 float(ratio),
                 minimum_radius,
-                approach_search_max_m,
+                fallback_max_distance,
                 approach_search_step_m,
                 correction_radius_margin,
             )
@@ -747,19 +761,20 @@ def build_correction_point_plan(
 
         distance_values = np.arange(
             minimum_approach,
-            approach_search_max_m + 0.5 * approach_search_step_m,
+            fallback_max_distance + 0.5 * approach_search_step_m,
             approach_search_step_m,
         )
         for approach_distance_value in distance_values:
             approach_distance = float(approach_distance_value)
-            if approach_distance > approach_search_max_m + 1e-9:
+            if approach_distance > fallback_max_distance + 1e-9:
                 continue
 
-            # In reverse-travel coordinates the correction point is (-d, 0);
-            # in world coordinates this is a straight move along body +X.
+            # The correction point is behind the vehicle: body-local
+            # coordinates (-d, 0), or +d along the reverse-travel axis.
+            # The first segment therefore moves straight backward.
             correction_world = (
-                px + approach_distance * math.cos(yaw),
-                py + approach_distance * math.sin(yaw),
+                px - approach_distance * math.cos(yaw),
+                py - approach_distance * math.sin(yaw),
             )
             if correction_point_world is None:
                 correction_point_world = correction_world
@@ -769,7 +784,7 @@ def build_correction_point_plan(
                 {
                     "x0": 0.0,
                     "y0": 0.0,
-                    "xf": goal_x + approach_distance,
+                    "xf": goal_x - approach_distance,
                     "yf": goal_y,
                     "theta0": 0.0,
                     "arcRatio": ratio,
@@ -814,8 +829,8 @@ def build_correction_point_plan(
                 2, int(math.ceil(approach_distance / ds))
             )
             straight_s = np.linspace(0.0, approach_distance, straight_count + 1)
-            straight_x = px + straight_s * math.cos(yaw)
-            straight_y = py + straight_s * math.sin(yaw)
+            straight_x = px - straight_s * math.cos(yaw)
+            straight_y = py - straight_s * math.sin(yaw)
             straight_yaw = np.full_like(straight_s, yaw, dtype=float)
             second_s = np.asarray(second_plan["s"], dtype=float)
             path_x = np.concatenate((straight_x, np.asarray(second_x)[1:]))
@@ -835,14 +850,12 @@ def build_correction_point_plan(
                     np.asarray(second_plan["kappa"], dtype=float)[1:],
                 )
             )
-            speed_profile = np.concatenate(
-                (
-                    np.full(len(straight_s), speed, dtype=float),
-                    np.full(len(second_s) - 1, -speed, dtype=float),
-                )
+            # Both the straight segment and the final clothoid are driven
+            # in reverse. There is no gear change or stop at the correction
+            # point: it is a geometric transition on one continuous path.
+            speed_profile = np.full(
+                len(path_s), -speed, dtype=float
             )
-            # Stop exactly at the collinear correction point before reversing.
-            speed_profile[len(straight_s) - 1] = 0.0
 
             collision = (
                 _first_collision(
@@ -937,7 +950,7 @@ def build_correction_point_plan(
                         "correction_y": 0.0,
                         "world_x": float(correction_world[0]),
                         "world_y": float(correction_world[1]),
-                        "offset_from_start_x_m": float(approach_distance),
+                        "offset_from_start_x_m": float(-approach_distance),
                         "offset_from_start_y_m": 0.0,
                         "offset_from_goal_x": float(
                             correction_world[0] - goal_world[0]
@@ -953,9 +966,9 @@ def build_correction_point_plan(
                     "straight_length": float(approach_distance),
                     "approach_length": float(approach_distance),
                     "correction_to_goal_length": float(second_s[-1]),
-                    "gear_change_s": float(approach_distance),
-                    "maneuver_count": 2,
-                    "first_segment_direction": "forward",
+                    "gear_change_s": None,
+                    "maneuver_count": 1,
+                    "first_segment_direction": "reverse",
                     "r_min_first": math.inf,
                     "r_min_second": second_radius,
                     "max_delta_deg": second_max_delta,
