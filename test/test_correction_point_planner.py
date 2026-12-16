@@ -243,6 +243,65 @@ def test_negative_goal_x_places_correction_point_ahead_then_changes_to_reverse()
     assert search["selected_correction_side"] == "ahead"
 
 
+def test_body_yaw_reference_is_continuous_at_forward_to_reverse_cusp_near_pi():
+    params = base_params()
+    params["goal_x"] = -0.65
+    params["goal_y"] = 0.6
+    params["max_steering_rate_deg_s"] = 100.0
+
+    from obstacle_aware_planner import build_plan as real_build_plan
+
+    def reject_direct_candidates(candidate_params, enforce_vehicle_limits=True):
+        is_direct = (
+            math.isclose(float(candidate_params["xf"]), params["goal_x"])
+            and math.isclose(float(candidate_params["yf"]), params["goal_y"])
+        )
+        if is_direct:
+            raise ValueError("forced direct-candidate rejection for test")
+        return real_build_plan(
+            candidate_params,
+            enforce_vehicle_limits=enforce_vehicle_limits,
+        )
+
+    start = (2.0, 0.0, -math.pi)
+    with patch(
+        "obstacle_aware_planner.build_plan",
+        side_effect=reject_direct_candidates,
+    ):
+        plan, path_x, path_y, path_yaw, _ = build_correction_point_plan(
+            params,
+            None,
+            start,
+            approach_search_max_m=3.0,
+            approach_search_step_m=0.1,
+        )
+
+    correction = plan["correction_point"]
+    correction_index = int(
+        np.argmin(
+            np.hypot(
+                path_x - correction["world_x"],
+                path_y - correction["world_y"],
+            )
+        )
+    )
+    assert correction_index > 0
+    assert correction["side"] == "ahead"
+    assert plan["first_segment_direction"] == "forward"
+    assert math.isclose(
+        float(path_yaw[correction_index]),
+        -math.pi,
+        abs_tol=1e-8,
+    )
+
+    # The reverse template's +pi and odometry's -pi are equivalent angles.
+    # Their stored/interpolated representations must nevertheless be
+    # continuous at the concatenation point.
+    yaw_steps = np.abs(np.diff(np.asarray(path_yaw, dtype=float)))
+    assert float(np.max(yaw_steps)) < math.radians(5.0)
+    assert float(np.max(yaw_steps)) < math.pi
+
+
 def test_direct_clothoid_reaches_both_lateral_sides_when_feasible():
     for lateral_goal in (0.5, -0.5):
         params = base_params()
