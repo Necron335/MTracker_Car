@@ -2,7 +2,7 @@
 
 Planer działa w dwóch etapach i zawsze preferuje prostszy manewr. Najpierw sprawdza bezpośrednie cofanie od aktualnej pozycji do celu dla całego zakresu `arcRatio`. Jeżeli znajdzie choć jedną trajektorię spełniającą ograniczenia skrętu, szybkości serwa i kolizji, wybiera najkrótszą trasę jednego manewru.
 
-Jeżeli wszystkie bezpośrednie trajektorie zostaną odrzucone, planer wyznacza punkt korekcyjny na osi podłużnej początkowej pozycji robota. Do tego punktu samochód dojeżdża **po linii prostej do przodu, bez klotoidy i bez zmiany kierunku**. Po zatrzymaniu rozpoczyna cofanie po podwójnej klotoidzie łączącej punkt korekcyjny z celem.
+Jeżeli wszystkie bezpośrednie trajektorie zostaną odrzucone, planer wyznacza punkt korekcyjny **za robotem**, na osi podłużnej początkowej pozycji. Samochód cofa do niego **po linii prostej, bez klotoidy**. Następnie kontynuuje cofanie po podwójnej klotoidzie łączącej punkt korekcyjny z celem. Oba odcinki są jednym ciągłym manewrem cofania — w punkcie korekcyjnym nie ma zmiany biegu ani wymuszonego zatrzymania.
 
 Odległość punktu korekcyjnego od startu jest obliczana osobno dla każdego `arcRatio` tak, aby promień końcowej klotoidy był co najmniej równy minimalnemu promieniowi wynikającemu z maksymalnego kąta skrętu. Jeżeli dany wariant koliduje z przeszkodą albo przekracza limit szybkości skrętu, planer próbuje dalszego punktu na tej samej prostej.
 
@@ -16,17 +16,17 @@ Odległość punktu korekcyjnego od startu jest obliczana osobno dla każdego `a
 | `constant_speed_mps` | Moduł prędkości jazdy [m/s]. |
 | `correction_clothoid_speed_mps` | Parametr zgodności ze starszymi komendami. W nowej metodzie punktu dojazdowego nie jest używany. |
 | `max_steering_rate_deg_s` | Maksymalna dopuszczalna szybkość zmiany kąta skrętu [°/s]. Planer odrzuca ścieżki, które przekraczają tę wartość; kontroler ogranicza również szybkość komendy. |
-| `approach_search_max_m` | Maksymalna odległość punktu korekcyjnego przed robotem wzdłuż jego początkowej osi podłużnej [m]. |
+| `approach_search_max_m` | Maksymalna odległość punktu korekcyjnego za robotem, wzdłuż początkowej osi podłużnej [m]. |
 | `approach_search_step_m` | Krok zwiększania odległości punktu korekcyjnego, gdy bliższy wariant koliduje z przeszkodą [m]. |
 | `correction_radius_margin` | Margines promienia względem minimum sprzętowego. Domyślne 1.05 oznacza 5% zapasu ponad minimalny promień. |
-| `arcRatio` | Stosunek długości łuku kołowego do długości klotoidy dla istniejącego generatora podwójnej klotoidy. |
+| `arcRatio` | Stosunek długości łuku kołowego do długości klotoidy. Automatyczne przeszukiwanie domyślnie obejmuje 1.00–3.00 co 0.25, czyli 9 wartości. |
 | `enable_motion` | Zezwolenie na sterowanie. Domyślnie ruch jest wyłączony. |
 
 Współrzędne celu są podawane w układzie odniesienia jazdy wstecznej, a nie bezpośrednio w globalnym układzie `odom`. Początkowa orientacja z odometrii obraca całą trajektorię do świata. Przyjęto, że końcowa orientacja nadwozia jest równoległa do początkowej.
 
-**Geometria wariantu z punktem korekcyjnym:** punkt leży dokładnie na osi początkowego nadwozia:
-`P_c = P_0 + d [cos(yaw_0), sin(yaw_0)]`.
-Pierwszy odcinek od `P_0` do `P_c` jest prostą o stałym yaw, z prędkością do przodu. W punkcie korekcyjnym kontroler wymaga zatrzymania, po czym rozpoczyna cofanie po podwójnej klotoidzie do celu. Nie ma krzywej na pierwszym odcinku.
+**Geometria wariantu z punktem korekcyjnym:** punkt leży dokładnie za samochodem, na osi początkowego nadwozia:
+`P_c = P_0 - d [cos(yaw_0), sin(yaw_0)]`.
+Pierwszy odcinek od `P_0` do `P_c` jest prostą o stałym yaw i ujemnej prędkości (cofanie). Drugi odcinek zaczyna się w punkcie korekcyjnym i jest podwójną klotoidą prowadzącą do celu. Oba odcinki są pokonywane na wstecznym biegu, więc w punkcie korekcyjnym nie ma zmiany kierunku ani wymuszonego postoju.
 
 Dla każdego `arcRatio` odległość `d` jest wyznaczana numerycznie z warunku
 `Rmin >= (wheelbase / tan(delta_max_deg)) * correction_radius_margin`.
@@ -37,7 +37,7 @@ Oba segmenty są sprawdzane łącznie pod kątem kolizji. Ograniczenia promienia
 ## Wybór manewru
 
 1. **Bezpośredni jeden manewr:** robot cofa po jednej podwójnej klotoidzie od swojej aktualnej pozycji do celu. Ten wariant ma zawsze pierwszeństwo, jeżeli przechodzi kontrole promienia, kąta skrętu, szybkości serwa i kolizji.
-2. **Wariant z punktem korekcyjnym:** używany tylko wtedy, gdy nie istnieje wykonalna bezpośrednia trasa. Punkt leży na osi startowego nadwozia. Robot dojeżdża do niego prosto do przodu, zatrzymuje się i cofa po klotoidzie do celu.
+2. **Wariant z punktem korekcyjnym:** używany tylko wtedy, gdy nie istnieje wykonalna bezpośrednia trasa. Punkt leży za robotem na osi startowego nadwozia. Robot cofa do niego po prostej, a następnie kontynuuje cofanie po klotoidzie do celu.
 
 Bezpośredni wariant jest sprawdzany przed wyznaczeniem punktu dojazdowego. Wariant zapasowy jest sprawdzany jako cała złożona trasa, z kontrolą kolizji i ograniczeń obu odcinków.
 
