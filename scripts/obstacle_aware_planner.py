@@ -479,25 +479,8 @@ def build_correction_point_plan(
     if not all(math.isfinite(value) for value in (px, py, yaw)):
         raise ValueError("Start odometry pose must be finite")
 
-    # The approach point is fixed relative to the final point, not calculated
-    # from the initial pose. A target with goal_y == 0 uses a straight entry.
-    lateral_magnitude = vehicle_width + clearance
-    if abs(goal_y) <= 1e-6:
-        approach_lateral = 0.0
-    else:
-        approach_lateral = math.copysign(lateral_magnitude, goal_y)
-
-    approach_dx, approach_dy = _fixed_goal_relative_approach_offset(
-        params,
-        lateral_offset=approach_lateral,
-        anchor_arc_ratio=float(params.get("approach_arc_ratio", 1.0)),
-        radius_margin=1.10,
-    )
-
-    # Express both goal and approach point in the reverse-travel frame:
-    # +X points opposite the vehicle body-forward direction.
-    correction_local_x = goal_x - approach_dx
-    correction_local_y = goal_y - approach_dy
+    # Express the requested endpoint in the world frame. This transform is
+    # independent of whether the direct or fixed-approach mode is selected.
     reverse_yaw = yaw + math.pi
     cosine = math.cos(reverse_yaw)
     sine = math.sin(reverse_yaw)
@@ -511,17 +494,7 @@ def build_correction_point_plan(
             py + sine * vx + cosine * vy,
         )
 
-    correction_world = reverse_vector_to_world(
-        correction_local_x,
-        correction_local_y,
-    )
     goal_world = reverse_vector_to_world(goal_x, goal_y)
-
-    if math.hypot(correction_local_x, correction_local_y) <= 1e-6:
-        raise ValueError(
-            "The fixed approach point coincides with the start pose; "
-            "increase the endpoint distance"
-        )
 
     if obstacle_map is None:
         ratios = [float(params.get("arcRatio", 1.0))]
@@ -705,8 +678,33 @@ def build_correction_point_plan(
         direct_plan["collision_search"] = direct_search
         return direct_plan, direct_x, direct_y, direct_yaw, direct_search
 
-    # No feasible direct reverse trajectory exists. Continue with the
-    # goal-relative fixed approach point and try the two-stage manoeuvre.
+    # No feasible direct reverse trajectory exists. Only now calculate
+    # the fixed approach point relative to the final goal and prepare fallback.
+    # Its offset does not depend on the start pose.
+    lateral_magnitude = vehicle_width + clearance
+    if abs(goal_y) <= 1e-6:
+        approach_lateral = 0.0
+    else:
+        approach_lateral = math.copysign(lateral_magnitude, goal_y)
+
+    approach_dx, approach_dy = _fixed_goal_relative_approach_offset(
+        params,
+        lateral_offset=approach_lateral,
+        anchor_arc_ratio=float(params.get("approach_arc_ratio", 1.0)),
+        radius_margin=1.10,
+    )
+    correction_local_x = goal_x - approach_dx
+    correction_local_y = goal_y - approach_dy
+    correction_world = reverse_vector_to_world(
+        correction_local_x,
+        correction_local_y,
+    )
+    if math.hypot(correction_local_x, correction_local_y) <= 1e-6:
+        raise ValueError(
+            "The fixed approach point coincides with the start pose; "
+            "increase the endpoint distance"
+        )
+
     # If the fixed approach point lies behind the car, first drive forward.
     # Otherwise, approach it by reversing. The path tangent at the junction
     # remains equal to the reverse-travel direction in either case.
