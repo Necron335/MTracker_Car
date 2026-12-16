@@ -136,6 +136,74 @@ def test_fallback_uses_a_straight_reverse_approach_to_a_point_behind_robot():
     assert search["direct_candidates_tested"] == 9
 
 
+def test_negative_goal_x_places_correction_point_ahead_then_changes_to_reverse():
+    params = base_params()
+    params["goal_x"] = -0.75
+    params["goal_y"] = 0.6
+    params["max_steering_rate_deg_s"] = 100.0
+
+    from obstacle_aware_planner import build_plan as real_build_plan
+
+    def reject_direct_candidates(candidate_params, enforce_vehicle_limits=True):
+        is_direct = (
+            math.isclose(float(candidate_params["xf"]), params["goal_x"])
+            and math.isclose(float(candidate_params["yf"]), params["goal_y"])
+        )
+        if is_direct:
+            raise ValueError("forced direct-candidate rejection for test")
+        return real_build_plan(
+            candidate_params,
+            enforce_vehicle_limits=enforce_vehicle_limits,
+        )
+
+    with patch(
+        "obstacle_aware_planner.build_plan",
+        side_effect=reject_direct_candidates,
+    ):
+        plan, path_x, path_y, path_yaw, search = build_correction_point_plan(
+            params,
+            None,
+            (0.0, 0.0, 0.0),
+            approach_search_max_m=2.0,
+            approach_search_step_m=0.1,
+        )
+
+    assert plan["planning_mode"] == "straight_approach"
+    assert plan["first_segment_direction"] == "forward"
+    assert plan["maneuver_count"] == 2
+    assert plan["gear_change_s"] is not None
+
+    correction = plan["correction_point"]
+    assert correction["side"] == "ahead"
+    assert correction["world_x"] > 0.0
+    assert math.isclose(correction["world_y"], 0.0, abs_tol=1e-9)
+
+    correction_index = int(
+        np.argmin(
+            np.hypot(
+                path_x - correction["world_x"],
+                path_y - correction["world_y"],
+            )
+        )
+    )
+    assert correction_index > 0
+    assert np.all(np.diff(path_x[:correction_index + 1]) >= -1e-9)
+    assert np.allclose(path_y[:correction_index + 1], 0.0, atol=1e-8)
+    assert np.allclose(path_yaw[:correction_index + 1], 0.0, atol=1e-8)
+
+    assert np.any(np.asarray(plan["v"][:correction_index]) > 0.0)
+    assert math.isclose(
+        float(plan["v"][correction_index]), 0.0, abs_tol=1e-12
+    )
+    assert np.any(np.asarray(plan["v"][correction_index + 1:]) < 0.0)
+
+    required_radius = (
+        params["wheelbase"] / math.tan(math.radians(params["delta_max_deg"]))
+    )
+    assert plan["r_min_second"] >= required_radius * 1.05 - 1e-4
+    assert search["selected_correction_side"] == "ahead"
+
+
 def test_direct_clothoid_reaches_both_lateral_sides_when_feasible():
     for lateral_goal in (0.5, -0.5):
         params = base_params()
