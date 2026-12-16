@@ -9,10 +9,13 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from clothoid_planner import compute_correction_point  # noqa: E402
+from clothoid_planner import (  # noqa: E402
+    calculate_double_clothoid_params,
+    compute_correction_point,
+)
 from obstacle_aware_planner import (  # noqa: E402
     CorrectionPointPlanningError,
-    _fixed_goal_relative_approach_offset,
+    _minimum_straight_approach_distance,
     build_correction_point_plan,
 )
 
@@ -65,26 +68,44 @@ def test_direct_reverse_is_preferred_when_one_manoeuvre_is_feasible():
     assert math.isclose(float(path_y[-1]), -params["goal_y"], abs_tol=1e-4)
 
 
-def test_fixed_approach_fallback_is_used_when_direct_path_is_not_feasible():
+def test_fallback_uses_a_straight_start_axis_approach():
     params = base_params()
     params["goal_x"] = 0.25
     params["goal_y"] = -0.2
-    # The direct endpoint needs a radius below the steering limit. A generous
-    # rate limit isolates the curvature constraint for this fallback test.
     params["max_steering_rate_deg_s"] = 100.0
     plan, path_x, path_y, path_yaw, search = build_correction_point_plan(
         params, None, (0.0, 0.0, 0.0)
     )
-    assert plan["planning_mode"] == "fixed_approach"
+    assert plan["planning_mode"] == "straight_approach"
     assert plan["maneuver_count"] == 2
     assert plan["first_segment_direction"] == "forward"
     assert plan["gear_change_s"] is not None
     change_index = int(np.argmin(np.abs(plan["s"] - plan["gear_change_s"])))
+
+    correction = plan["correction_point"]
+    assert correction["world_x"] > 0.0
+    assert math.isclose(correction["world_y"], 0.0, abs_tol=1e-9)
+    assert math.isclose(
+        correction["offset_from_start_y_m"], 0.0, abs_tol=1e-12
+    )
+    assert math.isclose(
+        float(path_x[change_index]),
+        correction["world_x"],
+        abs_tol=1e-4,
+    )
+    assert math.isclose(float(path_y[change_index]), 0.0, abs_tol=1e-4)
+    assert np.allclose(path_y[:change_index + 1], 0.0, atol=1e-8)
+    assert np.allclose(path_yaw[:change_index + 1], 0.0, atol=1e-8)
+
     assert math.isclose(float(plan["v"][change_index]), 0.0, abs_tol=1e-12)
     assert np.any(np.asarray(plan["v"][:change_index]) > 0.0)
     assert np.any(np.asarray(plan["v"][change_index + 1:]) < 0.0)
-    assert search["collision_free"] >= 1
-    assert search["candidates_tested"] == 59
+    required_radius = (
+        params["wheelbase"] / math.tan(math.radians(params["delta_max_deg"]))
+    )
+    assert plan["r_min_second"] >= required_radius * 1.05 - 1e-4
+    assert search["fallback_collision_free"] >= 1
+    assert search["direct_candidates_tested"] == 59
 
 
 def test_direct_clothoid_reaches_both_lateral_sides_when_feasible():
@@ -144,21 +165,36 @@ def test_all_rejected_candidates_are_returned_for_rviz_diagnostics():
         raise AssertionError("This test geometry should be rejected")
 
 
-def test_fixed_approach_offset_depends_only_on_goal_and_vehicle_limits():
+def test_correction_point_distance_is_solved_from_steering_limit():
     params = base_params()
-    first = _fixed_goal_relative_approach_offset(
-        params, lateral_offset=-0.225, anchor_arc_ratio=1.0
+    minimum_radius = (
+        params["wheelbase"] / math.tan(math.radians(params["delta_max_deg"]))
     )
-    second = _fixed_goal_relative_approach_offset(
-        params, lateral_offset=-0.225, anchor_arc_ratio=1.0
+    distance = _minimum_straight_approach_distance(
+        params,
+        goal_x=0.25,
+        goal_y=-0.2,
+        arc_ratio=1.0,
+        minimum_radius=minimum_radius,
+        max_distance=2.0,
+        step=0.1,
+        radius_margin=1.05,
     )
-    assert math.isclose(first[0], second[0], abs_tol=1e-12)
-    assert math.isclose(first[1], second[1], abs_tol=1e-12)
-    assert first[1] == -0.225
+    geometry = calculate_double_clothoid_params(
+        (0.0, 0.0),
+        (0.25 + distance, -0.2),
+        0.0,
+        1.0,
+    )
+    assert distance >= 0.1
+    assert geometry["Rmin"] >= minimum_radius * 1.05 - 1e-6
 
 
-def test_initial_yaw_rotates_entire_path_and_goal():
+def test_initial_yaw_rotates_path_and_straight_correction_axis():
     params = base_params()
+    params["goal_x"] = 0.25
+    params["goal_y"] = -0.2
+    params["max_steering_rate_deg_s"] = 100.0
     start = (2.0, -1.0, math.pi / 2.0)
     plan, path_x, path_y, path_yaw, _ = build_correction_point_plan(
         params, None, start
@@ -173,6 +209,15 @@ def test_initial_yaw_rotates_entire_path_and_goal():
         - math.cos(start[2]) * params["goal_y"]
         - math.sin(start[2]) * params["goal_x"]
     )
+    correction = plan["correction_point"]
+    offset_x = correction["world_x"] - start[0]
+    offset_y = correction["world_y"] - start[1]
+    # The correction point must lie on the initial body-forward axis.
+    cross_track_to_start_axis = (
+        -math.sin(start[2]) * offset_x
+        + math.cos(start[2]) * offset_y
+    )
+    assert abs(cross_track_to_start_axis) < 1e-8
     assert math.isclose(float(path_x[0]), start[0], abs_tol=1e-8)
     assert math.isclose(float(path_y[0]), start[1], abs_tol=1e-8)
     assert math.isclose(float(path_x[-1]), expected_goal_x, abs_tol=1e-4)
