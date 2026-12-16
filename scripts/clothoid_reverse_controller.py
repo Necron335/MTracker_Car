@@ -23,7 +23,7 @@ import rclpy
 
 from mtrackercar.msg import CarRawCommand
 from diagnostic_msgs.msg import DiagnosticArray
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import Point, PoseStamped
 from nav_msgs.msg import Odometry, Path
 
 from rclpy.node import Node
@@ -33,7 +33,11 @@ from std_msgs.msg import Float64, String
 from std_srvs.srv import Trigger
 
 from clothoid_planner import project_pose_to_path, wrap_angle
-from obstacle_aware_planner import load_obstacles, search_collision_free_plan
+from obstacle_aware_planner import (
+    CorrectionPointPlanningError,
+    load_obstacles,
+    build_correction_point_plan,
+)
 from visualization_msgs.msg import Marker, MarkerArray
 
 
@@ -49,24 +53,22 @@ class ClothoidReverseController(Node):
             "constant_speed_mps": 0.05,
             "wheelbase": 0.190,
             "delta_max_deg": 14.9,
-            # Path geometry.
-            # Geometria wyznaczana automatycznie z punktu koncowego.
-            # xf/yf sa wspolrzednymi wzglednymi w ukladzie odniesienia MATLAB.
+            # Goal is relative to the starting rear axle in the reverse-path frame:
+            # +X points opposite the vehicle's forward direction.
             "ds": 0.01,
-            "x0": 0.0,
-            "y0": 0.0,
-            "xf": 2.5,
-            "yf": 2.0,
-            # Kierunek stycznej trajektorii w ukladzie odniesienia MATLAB [rad].
-            # Nadwozie jedzie tylem, wiec jego yaw = theta0 + pi.
-            "theta0": 0.0,
-            # Larc/Lmin. 1.0 oznacza Larc=Lmin.
+            "goal_x": 1.75,
+            "goal_y": 0.0,
+            "initial_yaw_deg": 0.0,
+            "correction_clothoid_speed_mps": 0.05,
             "arcRatio": 1.0,
             # Obstacle map and automatic arc-ratio search.
             "obstacle_file": "",
-            "arc_ratio_search_min": 0.10,
+            "arc_ratio_search_min": 1.00,
             "arc_ratio_search_max": 3.00,
-            "arc_ratio_search_step": 0.05,
+            "arc_ratio_search_step": 0.25,
+            "approach_search_max_m": 3.00,
+            "approach_search_step_m": 0.10,
+            "correction_radius_margin": 1.05,
             "collision_sample_step_m": 0.01,
             "collision_clearance_m": 0.005,
             # Vehicle footprint relative to the rear-axle midpoint.
@@ -95,6 +97,11 @@ class ClothoidReverseController(Node):
             "max_odom_step_m": 0.05,
             "max_cross_track_error_m": 0.15,
             "max_heading_error_deg": 35.0,
+            # The path has a geometric cusp when the vehicle changes from a
+            # forward straight approach to reverse clothoid tracking. Ignore
+            # small projection jitter at that cusp, but keep physical-motion
+            # direction, cross-track and heading checks active.
+            "gear_change_projection_backtrack_tolerance_m": 0.06,
             # Stanley-style path-tracking feedback. cross_track_gain has units 1/s.
             "cross_track_gain": 0.20,
             "heading_gain": 0.80,
@@ -155,6 +162,17 @@ class ClothoidReverseController(Node):
         if float(self.params["steering_speed_softening_mps"]) <= 0.0:
             raise ValueError("steering_speed_softening_mps must be positive")
 
+        projection_tolerance = float(
+            self.params["gear_change_projection_backtrack_tolerance_m"]
+        )
+        if (
+            not math.isfinite(projection_tolerance)
+            or not 0.0 <= projection_tolerance <= 0.15
+        ):
+            raise ValueError(
+                "gear_change_projection_backtrack_tolerance_m must be in [0, 0.15]"
+            )
+
         if (
             not math.isfinite(self.servo_positive_full_scale)
             or not math.isfinite(self.servo_negative_full_scale)
@@ -172,6 +190,17 @@ class ClothoidReverseController(Node):
         # The preview records the odometry pose used to place the checked path.
         # /start may activate it only while the vehicle remains at this pose.
         self.plan_start_pose = None
+        self.gear_change_s = None
+        self.gear_change_pending = False
+        self.gear_change_done = False
+        self.gear_change_started_at = 0.0
+        self.gear_change_stable_since = None
+        self.correction_point_world = None
+        self.diagnostic_goal_world = None
+        self.diagnostic_paths = []
+        self.diagnostic_geometry_rejections = []
+        self.diagnostic_path_marker_count = 0
+        self.diagnostic_visualization_dirty = False
 
         self.phase = "ready"
         self.pose = None
@@ -203,7 +232,7 @@ class ClothoidReverseController(Node):
         )
         self.path_pub = self.create_publisher(Path, "~/reference_path", path_qos)
         self.status_pub = self.create_publisher(String, "~/status", 10)
-        
+
         metadata_qos = QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL
         )
@@ -219,6 +248,12 @@ class ClothoidReverseController(Node):
         self.marker_pub = self.create_publisher(
             MarkerArray, "~/visualization", marker_qos
         )
+        self.diagnostic_marker_pub = self.create_publisher(
+            MarkerArray, "~/diagnostic_trajectories", marker_qos
+        )
+        # Remove any latched/stale rejected curves as soon as this controller
+        # instance starts. Diagnostics are only shown after a preview fails.
+        self._clear_diagnostic_trajectories()
         self._publish_visualization()
         self.odom_sub = self.create_subscription(
             Odometry, self.odom_topic, self._on_odometry, 20
@@ -239,7 +274,7 @@ class ClothoidReverseController(Node):
             len(self.obstacle_map["rectangles"]) if self.obstacle_map else 0
         )
         self._status(
-            "Obstacle-aware reverse clothoid controller ready. "
+            "Obstacle-aware straight-correction-point clothoid controller ready. "
             f"Obstacle rectangles={obstacle_count}; "
             f"automatic arcRatio search="
             f"{self.obstacle_map is not None} "
@@ -335,10 +370,12 @@ class ClothoidReverseController(Node):
         geometry_keys = (
             "Rmin", "Lmin", "Larc", "turnSign1", "turnSign2",
             "alphaLocal", "Rmin_allowed", "max_delta_deg", "arcRatio",
+            "r_min_first", "r_min_second", "max_steering_rate_deg_s",
         )
         summary_keys = (
             "length", "endpoint_error", "end_x", "end_y",
             "sequence1_length", "sequence2_length",
+            "approach_length", "correction_to_goal_length",
         )
         geometry = {}
         for key in geometry_keys:
@@ -362,6 +399,12 @@ class ClothoidReverseController(Node):
             ),
             "computed_geometry": geometry,
             "plan_summary": summary,
+            "planning_mode": self.plan.get("planning_mode"),
+            "correction_point": self.plan.get("correction_point"),
+            "maneuver_count": self.plan.get("maneuver_count"),
+            "first_segment_direction": self.plan.get("first_segment_direction"),
+            "approach_length_m": self.plan.get("approach_length"),
+            "gear_change_s": self.plan.get("gear_change_s"),
             "arc_ratio_search": self.arc_search_info,
         }
         self.metadata_pub.publish(String(data=json.dumps(
@@ -434,10 +477,15 @@ class ClothoidReverseController(Node):
             if self.phase == "running":
                 if abs(speed) > float(self.params["max_measured_speed_mps"]):
                     raise ValueError("Measured vehicle speed exceeded safety limit")
-                if speed > 0.03:
+                expected_forward = (
+                    self.gear_change_pending and not self.gear_change_done
+                )
+                if expected_forward and speed < -0.03:
                     raise ValueError(
-                        "Robot is moving forward while reverse motion was requested"
+                        "Robot is moving backward while forward approach was requested"
                     )
+                if not expected_forward and speed > 0.03:
+                    raise ValueError("Robot is moving forward while reverse motion was requested")
         except ValueError as exc:
             self.odom_received_at = 0.0
             if self.phase == "running":
@@ -457,11 +505,15 @@ class ClothoidReverseController(Node):
         if self.total_odom_distance > self.path_length + 0.20:
             raise ValueError("Odometry travel exceeded planned path length")
 
-        # Reverse displacement must have a negative component along body x.
-        signed_longitudinal = dx * math.cos(previous_yaw) + dy * math.sin(previous_yaw)
-        if step > 0.004 and signed_longitudinal > 0.012:
-            raise ValueError("Unexpected forward displacement during reverse run")
-
+        # Before the correction point, the path is searched in both local
+        # directions. After the gear change, the polyline contains a cusp:
+        # the forward approach and reverse clothoid share the same position
+        # but travel in opposite directions. Lock projection to the reverse
+        # branch so nearest-point tie-breaking cannot jump back onto the
+        # already completed forward segment.
+        reverse_leg_active = (
+            self.gear_change_pending and self.gear_change_done
+        )
         projected_s, cross_track, segment = project_pose_to_path(
             x,
             y,
@@ -469,28 +521,55 @@ class ClothoidReverseController(Node):
             self.path_y_world,
             self.s,
             self.segment_index,
-            search_back=4,
+            search_back=0 if reverse_leg_active else 4,
             search_ahead=80,
         )
+
+        expected_forward = (
+            self.gear_change_pending and not self.gear_change_done
+        )
+        signed_longitudinal = dx * math.cos(previous_yaw) + dy * math.sin(previous_yaw)
+        if step > 0.004:
+            if expected_forward and signed_longitudinal < -0.012:
+                raise ValueError("Odometry moved opposite to the forward approach")
+            if not expected_forward and signed_longitudinal > 0.012:
+                raise ValueError("Odometry moved forward during the reverse segment")
 
         if cross_track > float(self.params["max_cross_track_error_m"]):
             raise ValueError(
                 f"Cross-track error {cross_track:.3f} m exceeds the configured limit"
             )
-        if projected_s < self.current_s - 0.025:
-            raise ValueError("Path projection moved opposite to the planned reverse direction")
+        backtrack = self.current_s - projected_s
+        backtrack_tolerance = (
+            float(self.params["gear_change_projection_backtrack_tolerance_m"])
+            if reverse_leg_active
+            else 0.025
+        )
+        if backtrack > backtrack_tolerance:
+            raise ValueError(
+                "Path projection moved backward by "
+                f"{backtrack:.3f} m (allowed numerical tolerance "
+                f"{backtrack_tolerance:.3f} m)"
+            )
         if projected_s - self.current_s > 0.20:
             raise ValueError("Path progress jumped unexpectedly")
+
+        # A small backward projection is localization/polyline noise, not
+        # actual reverse motion. Keep progress monotonic; the independent
+        # signed-odometry check above still stops real motion in the wrong
+        # direction.
+        if backtrack > 0.0:
+            projected_s = self.current_s
+            segment = max(segment, self.segment_index)
 
         if projected_s > self.current_s + 0.002:
             self.current_s = projected_s
             self.last_progress_at = time.monotonic()
         self.segment_index = segment
 
-        # Signed cross-track error is measured relative to the reverse travel
-        # tangent. Positive means the robot is left of that tangent. Because
-        # the vehicle is reversing, the required steering correction sign is
-        # opposite to forward tracking (see _reference_command()).
+        # Signed cross-track error is measured relative to the direction of
+        # increasing path distance. Its controller sign is selected from the
+        # active motion direction in _reference_command().
         self.signed_cross_track_error = self._signed_cross_track_from_segment(
             x, y, segment
         )
@@ -499,7 +578,8 @@ class ClothoidReverseController(Node):
         if abs(self.heading_error) > self.max_heading_error:
             raise ValueError(
                 f"Heading error {math.degrees(abs(self.heading_error)):.1f} deg "
-                "exceeds safety limit"
+                f"exceeds safety limit; reference yaw={math.degrees(theta_ref):.1f} deg, "
+                f"measured yaw={math.degrees(yaw):.1f} deg"
             )
 
     def _signed_cross_track_from_segment(self, x: float, y: float, segment: int) -> float:
@@ -573,13 +653,22 @@ class ClothoidReverseController(Node):
             raise ValueError("Fresh /wheel/odom data is required for planning")
         planning_pose = tuple(float(value) for value in self.pose)
 
+        expected_yaw = math.radians(float(self.params["initial_yaw_deg"]))
+        yaw_error = abs(wrap_angle(planning_pose[2] - expected_yaw))
+        if yaw_error > math.radians(5.0):
+            raise ValueError(
+                "Measured odometry yaw does not match initial_yaw_deg "
+                f"({math.degrees(yaw_error):.1f} deg difference). "
+                "Set the initial yaw to the robot's physical orientation and reset odometry."
+            )
+
         (
             selected_plan,
             path_x,
             path_y,
             path_theta,
             search_info,
-        ) = search_collision_free_plan(
+        ) = build_correction_point_plan(
             self.params,
             self.obstacle_map,
             planning_pose,
@@ -587,6 +676,9 @@ class ClothoidReverseController(Node):
             arc_ratio_max=float(self.params["arc_ratio_search_max"]),
             arc_ratio_step=float(self.params["arc_ratio_search_step"]),
             vehicle_length=float(self.params["vehicle_length_m"]),
+            approach_search_max_m=float(self.params["approach_search_max_m"]),
+            approach_search_step_m=float(self.params["approach_search_step_m"]),
+            correction_radius_margin=float(self.params["correction_radius_margin"]),
             vehicle_width=float(self.params["vehicle_width_m"]),
             rear_offset=float(self.params["vehicle_rear_offset_m"]),
             clearance=float(self.params["collision_clearance_m"]),
@@ -597,8 +689,8 @@ class ClothoidReverseController(Node):
         steering_profile = np.asarray(selected_plan["delta"], dtype=float)
         if not np.all(np.isfinite(speed_profile)):
             raise ValueError("Planner produced a nonfinite speed profile")
-        if np.any(speed_profile > 1e-9):
-            raise ValueError("Reverse planner must provide a nonpositive speed profile")
+        if np.any(speed_profile > self.max_raw_speed + 1e-9):
+            raise ValueError("Planner speed profile exceeds the configured forward speed limit")
         if np.any(np.abs(speed_profile) > self.max_raw_speed + 1e-9):
             raise ValueError(
                 "Reverse clothoid speed magnitude exceeds max_raw_speed_mps; "
@@ -618,6 +710,16 @@ class ClothoidReverseController(Node):
         self.path_y_world = path_y
         self.path_theta_world = path_theta
         self.plan_start_pose = planning_pose
+        self.gear_change_s = selected_plan.get("gear_change_s")
+        self.gear_change_pending = self.gear_change_s is not None
+        self.gear_change_done = False
+        self.gear_change_started_at = 0.0
+        self.gear_change_stable_since = None
+        correction = selected_plan.get("correction_point", {})
+        self.correction_point_world = (
+            (float(correction["world_x"]), float(correction["world_y"]))
+            if correction else None
+        )
         self._publish_run_metadata()
         self._publish_reference_path()
         self._publish_visualization()
@@ -636,15 +738,99 @@ class ClothoidReverseController(Node):
             if abs(self.measured_speed) > 0.01:
                 raise ValueError("Robot must be stationary to preview a trajectory")
 
+            # A new preview replaces any previous solution or diagnostic
+            # overlay. Publish an empty reference path so RViz cannot leave a
+            # stale green path visible after the new candidate search fails.
+            self.plan = None
+            self.arc_search_info = None
+            self.plan_start_pose = None
+            self.path_x_world = None
+            self.path_y_world = None
+            self.path_theta_world = None
+            self.correction_point_world = None
+            self.diagnostic_goal_world = None
+            self.diagnostic_paths = []
+            self.diagnostic_geometry_rejections = []
+            self.diagnostic_visualization_dirty = False
+            self._clear_diagnostic_trajectories()
+            self._publish_empty_reference_path()
+            self._publish_visualization()
+
             search_info = self._select_collision_free_plan()
+            # Even if the direct search rejected several candidates before
+            # finding a valid direct/fallback plan, do not display those
+            # rejected paths when a safe plan exists.
+            self._clear_diagnostic_trajectories()
             response.success = True
+            if self.plan.get("planning_mode") == "direct":
+                response.message = (
+                    "Direct one-manoeuvre reverse plan ready "
+                    "(no motion command sent): "
+                    f"length={self.path_length:.2f} m, "
+                    f"arcRatio={self.plan['arcRatio']:.2f}, "
+                    f"safe direct candidates={search_info['collision_free']}/"
+                    f"{search_info['candidates_tested']}. "
+                    "The fixed approach point is not needed."
+                )
+            else:
+                approach = self.plan["correction_point"]
+                first_segment_description = (
+                    "straight backward, then continue reversing"
+                    if self.plan["first_segment_direction"] == "reverse"
+                    else "straight forward, stop, then reverse"
+                )
+                correction_side = approach.get("side", "unknown")
+                response.message = (
+                    "Direct reverse path was infeasible; adaptive "
+                    "correction-point fallback ready (no motion command sent): "
+                    f"correction point is {correction_side} at "
+                    f"({approach['world_x']:.3f}, "
+                    f"{approach['world_y']:.3f}) m, "
+                    f"offset from start=("
+                    f"{approach['offset_from_start_x_m']:.3f}, "
+                    f"{approach['offset_from_start_y_m']:.3f}) m, "
+                    f"first segment is {first_segment_description}, "
+                    f"manoeuvres={self.plan['maneuver_count']}, "
+                    f"start-to-correction={self.plan['approach_length']:.2f} m, "
+                    f"correction-to-goal="
+                    f"{self.plan['correction_to_goal_length']:.2f} m, "
+                    f"arcRatio={self.plan['arcRatio']:.2f}, "
+                    f"safe fallback candidates={search_info['collision_free']}/"
+                    f"{search_info['candidates_tested']}"
+                )
+            self._status(response.message)
+        except CorrectionPointPlanningError as exc:
+            # These paths deliberately violate a vehicle or obstacle
+            # constraint. Keep them out of self.plan and /reference_path.
+            self.plan = None
+            self.arc_search_info = None
+            self.plan_start_pose = None
+            self.path_x_world = None
+            self.path_y_world = None
+            self.path_theta_world = None
+            self.correction_point_world = exc.correction_point_world
+            self.diagnostic_goal_world = exc.goal_world
+            self.diagnostic_paths = exc.diagnostic_paths
+            self.diagnostic_geometry_rejections = exc.geometry_rejections
+            self.diagnostic_visualization_dirty = True
+            self._publish_visualization()
+            for candidate in self.diagnostic_paths:
+                self.get_logger().warning(
+                    "Rejected arcRatio="
+                    f"{candidate['arc_ratio']:.2f}: {candidate['reason']}"
+                )
+            for rejected in self.diagnostic_geometry_rejections:
+                self.get_logger().warning(
+                    "Unconstructable arcRatio="
+                    f"{rejected['arc_ratio']:.2f}: {rejected['reason']}"
+                )
+            response.success = False
             response.message = (
-                f"Preview ready (no motion command sent): "
-                f"arcRatio={self.plan['arcRatio']:.2f}, "
-                f"length={self.path_length:.2f} m, "
-                f"safe candidates={search_info['collision_free']}/"
-                f"{search_info['candidates_tested']}"
+                f"{exc}. RViz displays {len(self.diagnostic_paths)} generated "
+                "but rejected trajectories: red=steering limit, "
+                "orange=collision, purple=both. Diagnostic paths cannot be started."
             )
+            self.get_logger().error(response.message)
             self._status(response.message)
         except ValueError as exc:
             response.success = False
@@ -657,10 +843,10 @@ class ClothoidReverseController(Node):
         try:
             self._check_start_conditions()
 
-            # Planning all 59 arcRatio candidates can take several seconds.
-            # Do that in /preview while the vehicle is stationary.  The /start
-            # callback must stay short so the single-threaded executor can
-            # continue servicing odometry and the controller timer.
+            # Planning sweeps nine arcRatio candidates and may also inspect
+            # several rear correction-point distances. Do this in /preview
+            # while stationary; keep /start short so the executor can continue
+            # servicing odometry and the controller timer.
             if (
                 self.plan is None
                 or self.arc_search_info is None
@@ -704,16 +890,31 @@ class ClothoidReverseController(Node):
             self.last_control_update = self.run_started_at
             self.last_tracking_log = self.run_started_at
             self.last_progress_at = self.run_started_at
+            self.gear_change_done = False
+            self.gear_change_stable_since = None
             self.phase = "running"
 
             response.success = True
+            if self.plan.get("planning_mode") == "direct":
+                selected_description = "Direct one-manoeuvre reverse plan"
+                approach_description = ""
+            else:
+                selected_description = "Straight correction-point fallback plan"
+                approach = self.plan["correction_point"]
+                approach_description = (
+                    f"approach={approach['world_x']:.3f},"
+                    f"{approach['world_y']:.3f} m, "
+                )
             response.message = (
-                f"Collision-free reverse clothoid selected: "
+                f"{selected_description} selected: "
+                f"manoeuvres={self.plan['maneuver_count']}, "
+                f"{approach_description}"
                 f"arcRatio={self.plan['arcRatio']:.2f}, "
                 f"length={self.path_length:.2f} m, "
                 f"safe candidates={search_info['collision_free']}/"
                 f"{search_info['candidates_tested']}, "
-                f"speed={-self.constant_speed:.2f} m/s"
+                f"first direction={self.plan['first_segment_direction']}, "
+                f"clothoid reverse speed={-self.constant_speed:.2f} m/s"
             )
             self._status(response.message)
         except ValueError as exc:
@@ -729,6 +930,12 @@ class ClothoidReverseController(Node):
         response.message = "Zero-speed command sent"
         return response
 
+    def _publish_empty_reference_path(self) -> None:
+        path = Path()
+        path.header.stamp = self.get_clock().now().to_msg()
+        path.header.frame_id = self.odom_frame or "odom"
+        self.path_pub.publish(path)
+
     def _publish_reference_path(self) -> None:
         path = Path()
         path.header.stamp = self.get_clock().now().to_msg()
@@ -739,13 +946,32 @@ class ClothoidReverseController(Node):
             pose.header = path.header
             pose.pose.position.x = float(self.path_x_world[i])
             pose.pose.position.y = float(self.path_y_world[i])
-            pose.pose.position.z = 0.0
+            # Lift the reference path slightly above RViz's z=0 grid to avoid
+            # depth-buffer z-fighting and make the path visible on the floor.
+            pose.pose.position.z = 0.025
             yaw = float(self.path_theta_world[i])
             pose.pose.orientation.z = math.sin(yaw / 2.0)
             pose.pose.orientation.w = math.cos(yaw / 2.0)
             path.poses.append(pose)
 
         self.path_pub.publish(path)
+
+    def _clear_diagnostic_trajectories(self) -> None:
+        """Remove every rejected-candidate marker from the RViz diagnostic display.
+
+        This topic is separate from the valid reference path. DELETEALL makes
+        cleanup robust across previews and controller restarts, where the
+        previous marker count is no longer available.
+        """
+        marker = Marker()
+        marker.header.frame_id = self.odom_frame or "odom"
+        marker.header.stamp = self.get_clock().now().to_msg()
+        marker.action = Marker.DELETEALL
+        array = MarkerArray()
+        array.markers.append(marker)
+        self.diagnostic_marker_pub.publish(array)
+        self.diagnostic_path_marker_count = 0
+        self.diagnostic_visualization_dirty = False
 
     def _publish_visualization(self) -> None:
         """Publish the wall/recess, rear-axle-referenced vehicle and goal markers."""
@@ -802,20 +1028,57 @@ class ClothoidReverseController(Node):
             vehicle.color.a = 0.90
         marker_array.markers.append(vehicle)
 
+        # A plain rectangular vehicle marker is visually unchanged by a
+        # 180-degree yaw rotation. Add an arrow so the body heading is clear.
+        heading = Marker()
+        heading.header.frame_id = self.odom_frame or "odom"
+        heading.header.stamp = stamp
+        heading.ns = "vehicle"
+        heading.id = 1004
+        heading.type = Marker.ARROW
+        heading.action = (
+            Marker.ADD if self.pose is not None else Marker.DELETE
+        )
+        if self.pose is not None:
+            x, y, yaw = self.pose
+            heading.pose.position.x = float(x)
+            heading.pose.position.y = float(y)
+            heading.pose.position.z = 0.12
+            heading.pose.orientation.z = math.sin(yaw / 2.0)
+            heading.pose.orientation.w = math.cos(yaw / 2.0)
+            heading.scale.x = 0.24
+            heading.scale.y = 0.045
+            heading.scale.z = 0.07
+            heading.color.r = 1.0
+            heading.color.g = 0.75
+            heading.color.b = 0.05
+            heading.color.a = 1.0
+        marker_array.markers.append(heading)
+
         goal = Marker()
         goal.header.frame_id = self.odom_frame or "odom"
         goal.header.stamp = stamp
         goal.ns = "goal"
         goal.id = 1001
         goal.type = Marker.SPHERE
+        has_planned_goal = (
+            self.path_x_world is not None and len(self.path_x_world) > 0
+        )
+        has_diagnostic_goal = self.diagnostic_goal_world is not None
         goal.action = (
             Marker.ADD
-            if self.path_x_world is not None and len(self.path_x_world) > 0
+            if has_planned_goal or has_diagnostic_goal
             else Marker.DELETE
         )
         if goal.action == Marker.ADD:
-            goal.pose.position.x = float(self.path_x_world[-1])
-            goal.pose.position.y = float(self.path_y_world[-1])
+            if has_planned_goal:
+                goal_x = float(self.path_x_world[-1])
+                goal_y = float(self.path_y_world[-1])
+            else:
+                goal_x = float(self.diagnostic_goal_world[0])
+                goal_y = float(self.diagnostic_goal_world[1])
+            goal.pose.position.x = goal_x
+            goal.pose.position.y = goal_y
             goal.pose.position.z = 0.10
             goal.pose.orientation.w = 1.0
             goal.scale.x = 0.09
@@ -827,7 +1090,129 @@ class ClothoidReverseController(Node):
             goal.color.a = 1.0
         marker_array.markers.append(goal)
 
+        correction = Marker()
+        correction.header.frame_id = self.odom_frame or "odom"
+        correction.header.stamp = stamp
+        correction.ns = "correction_point"
+        correction.id = 1002
+        correction.type = Marker.SPHERE
+        correction.action = (
+            Marker.ADD if self.correction_point_world is not None else Marker.DELETE
+        )
+        if self.correction_point_world is not None:
+            correction.pose.position.x = float(self.correction_point_world[0])
+            correction.pose.position.y = float(self.correction_point_world[1])
+            correction.pose.position.z = 0.12
+            correction.pose.orientation.w = 1.0
+            correction.scale.x = 0.14
+            correction.scale.y = 0.14
+            correction.scale.z = 0.14
+            correction.color.r = 1.0
+            correction.color.g = 0.65
+            correction.color.b = 0.05
+            correction.color.a = 1.0
+        marker_array.markers.append(correction)
+
+        # Keep the orange correction-point sphere only. Publish DELETE for
+        # the former text marker so it is also removed from latched RViz state.
+        correction_label = Marker()
+        correction_label.header.frame_id = self.odom_frame or "odom"
+        correction_label.header.stamp = stamp
+        correction_label.ns = "correction_point"
+        correction_label.id = 1003
+        correction_label.action = Marker.DELETE
+        marker_array.markers.append(correction_label)
+
+        if self.diagnostic_visualization_dirty:
+            diagnostic_array = MarkerArray()
+            # Visualize every generated candidate that was rejected. These
+            # LINE_STRIP markers are intentionally separate from /reference_path:
+            # rejected curves are diagnostics only and cannot be activated.
+            for index, candidate in enumerate(self.diagnostic_paths):
+                rejected = Marker()
+                rejected.header.frame_id = self.odom_frame or "odom"
+                rejected.header.stamp = stamp
+                rejected.ns = "invalid_trajectories"
+                rejected.id = index
+                rejected.type = Marker.LINE_STRIP
+                rejected.action = Marker.ADD
+                rejected.pose.orientation.w = 1.0
+                rejected.scale.x = 0.014
+                rejected.color.a = 0.78
+                reason_code = candidate["reason_code"]
+                if reason_code == "steering_limit":
+                    rejected.color.r = 1.0
+                    rejected.color.g = 0.08
+                    rejected.color.b = 0.08
+                elif reason_code == "collision":
+                    rejected.color.r = 1.0
+                    rejected.color.g = 0.48
+                    rejected.color.b = 0.02
+                else:
+                    rejected.color.r = 0.78
+                    rejected.color.g = 0.12
+                    rejected.color.b = 1.0
+
+                for x_value, y_value in zip(candidate["x"], candidate["y"]):
+                    rejected.points.append(
+                        Point(
+                            x=float(x_value),
+                            y=float(y_value),
+                            z=0.045,
+                        )
+                    )
+                diagnostic_array.markers.append(rejected)
+
+            # Delete markers left over from a previous failed preview when the
+            # new preview has fewer rejected candidates or succeeds completely.
+            for old_id in range(
+                len(self.diagnostic_paths),
+                self.diagnostic_path_marker_count,
+            ):
+                deleted = Marker()
+                deleted.header.frame_id = self.odom_frame or "odom"
+                deleted.header.stamp = stamp
+                deleted.ns = "invalid_trajectories"
+                deleted.id = old_id
+                deleted.action = Marker.DELETE
+                diagnostic_array.markers.append(deleted)
+            self.diagnostic_path_marker_count = len(self.diagnostic_paths)
+
+            diagnostic_summary = Marker()
+            diagnostic_summary.header.frame_id = self.odom_frame or "odom"
+            diagnostic_summary.header.stamp = stamp
+            diagnostic_summary.ns = "diagnostic_summary"
+            diagnostic_summary.id = 0
+            diagnostic_summary.type = Marker.TEXT_VIEW_FACING
+            has_diagnostics = bool(
+                self.diagnostic_paths or self.diagnostic_geometry_rejections
+            )
+            diagnostic_summary.action = (
+                Marker.ADD if has_diagnostics else Marker.DELETE
+            )
+            if has_diagnostics:
+                if self.pose is not None:
+                    diagnostic_summary.pose.position.x = float(self.pose[0])
+                    diagnostic_summary.pose.position.y = float(self.pose[1])
+                diagnostic_summary.pose.position.z = 0.48
+                diagnostic_summary.pose.orientation.w = 1.0
+                diagnostic_summary.scale.z = 0.075
+                diagnostic_summary.color.r = 1.0
+                diagnostic_summary.color.g = 1.0
+                diagnostic_summary.color.b = 1.0
+                diagnostic_summary.color.a = 1.0
+                diagnostic_summary.text = (
+                    f"NO VALID PLAN: {len(self.diagnostic_paths)} rejected paths; "
+                    "RED=steering limit, ORANGE=collision, PURPLE=both; "
+                    f"{len(self.diagnostic_geometry_rejections)} candidates "
+                    "could not be constructed"
+                )
+            diagnostic_array.markers.append(diagnostic_summary)
+
+
+            self.diagnostic_marker_pub.publish(diagnostic_array)
         self.marker_pub.publish(marker_array)
+        self.diagnostic_visualization_dirty = False
 
     # -------------------------- Controller -------------------------------
     def _feedback_is_fresh(self) -> None:
@@ -853,7 +1238,10 @@ class ClothoidReverseController(Node):
         _signed_cross_track_from_segment().
         """
         steering_ff = float(np.interp(self.current_s, self.s, self.plan["delta"]))
-        speed = float(np.interp(self.current_s, self.s, self.plan["v"]))
+        if self.gear_change_pending and not self.gear_change_done:
+            speed = self.constant_speed
+        else:
+            speed = -self.constant_speed
 
         cross_track = self.signed_cross_track_error
         if abs(cross_track) < float(self.params["cross_track_deadband_m"]):
@@ -872,11 +1260,14 @@ class ClothoidReverseController(Node):
         )
         heading_correction = float(self.params["heading_gain"]) * heading_error
 
-        # Reverse kinematics invert BOTH feedback signs compared with forward
-        # travel: positive heading error needs negative delta, while positive
-        # left-of-reverse-path error needs positive delta.
+        # For forward travel, positive heading error requires positive
+        # steering and positive left-of-path error requires negative steering.
+        # Reverse travel inverts both feedback signs.
+        direction = 1.0 if speed >= 0.0 else -1.0
         steering_unlimited = (
-            steering_ff - heading_correction + cross_track_correction
+            steering_ff
+            + direction * heading_correction
+            - direction * cross_track_correction
         )
         steering_limit = min(
             self.max_steering_angle,
@@ -903,6 +1294,21 @@ class ClothoidReverseController(Node):
                 self._feedback_is_fresh()
                 now = time.monotonic()
 
+                if (
+                    self.gear_change_pending
+                    and not self.gear_change_done
+                    and self.gear_change_s is not None
+                    and self.current_s >= self.gear_change_s - 0.01
+                ):
+                    self.phase = "gear_change"
+                    self.gear_change_started_at = now
+                    self.gear_change_stable_since = None
+                    self._send(0.0, 0.0)
+                    self._status(
+                        "Correction point reached; stopping before reverse manoeuvre"
+                    )
+                    return
+
                 if now - self.run_started_at > float(self.params["max_run_time_s"]):
                     raise ValueError("Maximum run time reached")
                 if now - self.last_progress_at > float(self.params["no_progress_timeout_s"]):
@@ -924,7 +1330,7 @@ class ClothoidReverseController(Node):
                 if abs(steering) > self.max_steering_angle + 1e-6:
                     raise ValueError("Steering command exceeds the physical angle limit")
 
-                
+
 
                 # Convert speed [m/s] to rear rad/s and the corrected physical
                 # angle [rad] to the asymmetric normalized raw-servo command.
@@ -935,6 +1341,7 @@ class ClothoidReverseController(Node):
                     self.get_logger().info(
                         "Tracking: "
                         f"s={self.current_s:.2f}/{self.path_length:.2f} m, "
+                        f"speed={speed:+.3f} m/s, "
                         f"e_y={self.signed_cross_track_error:+.3f} m, "
                         f"e_heading={math.degrees(self.heading_error):+.2f} deg, "
                         f"delta_ff={math.degrees(steering_ff):+.2f} deg, "
@@ -945,6 +1352,53 @@ class ClothoidReverseController(Node):
 
             except ValueError as exc:
                 self._safety_stop(str(exc))
+
+        elif self.phase == "gear_change":
+            self._send(0.0, 0.0)
+            now = time.monotonic()
+            if abs(self.measured_speed) <= 0.015:
+                if self.gear_change_stable_since is None:
+                    self.gear_change_stable_since = now
+                elif now - self.gear_change_stable_since >= 0.25:
+                    self.gear_change_done = True
+                    # Re-anchor projection at the first segment of the
+                    # reverse clothoid. The forward approach and reverse
+                    # return meet at a cusp, so searching behind this index
+                    # can incorrectly select the completed forward branch.
+                    if self.gear_change_s is not None:
+                        junction_segment = int(
+                            np.searchsorted(
+                                self.s,
+                                float(self.gear_change_s),
+                                side="right",
+                            )
+                        ) - 1
+                        self.segment_index = max(
+                            0,
+                            min(junction_segment, len(self.s) - 2),
+                        )
+                        # Discard any forward-approach overshoot from the
+                        # progress accumulator. The reverse clothoid begins
+                        # exactly at the gear-change station; retaining a
+                        # slightly larger forward-leg s can make its first
+                        # valid reverse projection look like backward travel.
+                        self.current_s = float(self.gear_change_s)
+                    self.previous_pose = self.pose
+                    self.phase = "running"
+                    self.last_progress_at = now
+                    self.last_control_update = now
+                    self._status(
+                        "Vehicle stopped at correction point; reverse projection "
+                        "locked to the clothoid branch"
+                    )
+            else:
+                self.gear_change_stable_since = None
+            if now - self.gear_change_started_at > float(
+                self.params["finish_stop_timeout_s"]
+            ):
+                self._safety_stop(
+                    "Vehicle did not stop at the correction point before timeout"
+                )
 
         elif self.phase == "finishing":
             self._send(0.0, 0.0)

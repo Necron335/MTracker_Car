@@ -10,7 +10,29 @@ from typing import Any
 import numpy as np
 import yaml
 
-from clothoid_planner import build_plan, transform_plan_to_pose
+from clothoid_planner import (
+    build_plan,
+    calculate_double_clothoid_params,
+    transform_plan_to_pose,
+)
+
+
+class CorrectionPointPlanningError(ValueError):
+    """No executable candidate exists; carries paths for RViz diagnostics."""
+
+    def __init__(
+        self,
+        message: str,
+        diagnostic_paths: list[dict[str, Any]],
+        geometry_rejections: list[dict[str, Any]],
+        correction_point_world: tuple[float, float],
+        goal_world: tuple[float, float],
+    ) -> None:
+        super().__init__(message)
+        self.diagnostic_paths = diagnostic_paths
+        self.geometry_rejections = geometry_rejections
+        self.correction_point_world = correction_point_world
+        self.goal_world = goal_world
 
 
 def load_obstacles(path: str) -> dict[str, Any]:
@@ -226,9 +248,9 @@ def search_collision_free_plan(
     params: dict[str, Any],
     obstacle_map: dict[str, Any] | None,
     start_pose: tuple[float, float, float],
-    arc_ratio_min: float = 0.10,
+    arc_ratio_min: float = 1.00,
     arc_ratio_max: float = 3.00,
-    arc_ratio_step: float = 0.05,
+    arc_ratio_step: float = 0.25,
     vehicle_length: float = 0.29,
     vehicle_width: float = 0.22,
     rear_offset: float = 0.035,
@@ -343,3 +365,777 @@ def search_collision_free_plan(
         "selected_length_m": float(length),
     }
     return plan, path_x, path_y, path_yaw, plan["collision_search"]
+
+
+def _minimum_straight_approach_distance(
+    params: dict[str, Any],
+    goal_x: float,
+    goal_y: float,
+    arc_ratio: float,
+    minimum_radius: float,
+    max_distance: float,
+    step: float,
+    radius_margin: float = 1.05,
+) -> float:
+    """Find the smallest collinear correction-point distance for either side.
+
+    goal_x is measured along the reverse-travel axis:
+      goal_x > 0: correction point behind the robot; straight segment reverses.
+      goal_x <= 0: correction point in front of the robot; straight segment
+                   moves forward, then the vehicle stops and reverses.
+
+    The remaining clothoid endpoint is always ahead of the correction point
+    in the reverse-travel coordinate system.
+    """
+    if max_distance <= 0.0 or step <= 0.0 or radius_margin < 1.0:
+        raise ValueError("Invalid correction-point search settings")
+
+    # Positive reverse-frame X means the target is behind the robot. Negative
+    # X means the target is in front, so the staging point must be further
+    # forward than the target before the final reverse clothoid.
+    correction_side = 1.0 if float(goal_x) > 0.0 else -1.0
+
+    if correction_side > 0.0:
+        first_distance = step
+        max_distance = min(float(max_distance), float(goal_x) - step)
+    else:
+        first_distance = (
+            math.ceil((abs(float(goal_x)) + step - 1e-12) / step) * step
+        )
+        max_distance = float(max_distance)
+
+    if max_distance < first_distance - 1e-9:
+        side_name = "behind" if correction_side > 0.0 else "in front of"
+        raise ValueError(
+            f"The goal is too close to place a correction point {side_name} "
+            "the robot while leaving room for the final clothoid"
+        )
+
+    target_radius = minimum_radius * radius_margin
+
+    def radius_at(distance: float) -> float:
+        remaining_x = float(goal_x) - correction_side * float(distance)
+        geometry = calculate_double_clothoid_params(
+            (0.0, 0.0),
+            (remaining_x, float(goal_y)),
+            0.0,
+            float(arc_ratio),
+        )
+        return float(geometry["Rmin"])
+
+    low = first_distance - step
+    high = None
+    sample_count = int(
+        math.floor((max_distance - first_distance + 1e-9) / step)
+    ) + 1
+
+    # Short offsets can be outside the clothoid endpoint-angle domain. Skip
+    # them and continue searching on the same side of the robot.
+    for sample_index in range(sample_count):
+        distance = first_distance + sample_index * step
+        try:
+            radius = radius_at(distance)
+        except ValueError:
+            low = distance
+            continue
+        if radius >= target_radius:
+            high = distance
+            break
+        low = distance
+
+    if high is None:
+        raise ValueError(
+            f"No correction-point distance up to {max_distance:.2f} m "
+            f"produces a valid final clothoid with Rmin >= {target_radius:.3f} m"
+        )
+
+    if high <= first_distance + 1e-12:
+        return float(high)
+
+    # Refine the first valid radius crossing. The upper bound is always a
+    # sampled geometry that meets the radius requirement.
+    for _ in range(36):
+        middle = 0.5 * (low + high)
+        try:
+            radius = radius_at(middle)
+        except ValueError:
+            radius = 0.0
+        if radius >= target_radius:
+            high = middle
+        else:
+            low = middle
+
+    # Round up to the distance grid so the mechanical radius margin is kept.
+    grid_index = math.ceil((high - 1e-12) / step)
+    result = max(first_distance, grid_index * step)
+    if result > max_distance + 1e-9:
+        raise ValueError(
+            f"Required correction-point distance exceeds {max_distance:.2f} m"
+        )
+    return float(result)
+
+
+def build_correction_point_plan(
+    params: dict[str, Any],
+    obstacle_map: dict[str, Any] | None,
+    start_pose: tuple[float, float, float],
+    arc_ratio_min: float = 1.00,
+    arc_ratio_max: float = 3.00,
+    arc_ratio_step: float = 0.25,
+    vehicle_length: float = 0.29,
+    vehicle_width: float = 0.22,
+    rear_offset: float = 0.035,
+    clearance: float = 0.005,
+    sample_step: float = 0.01,
+    approach_search_max_m: float = 2.00,
+    approach_search_step_m: float = 0.10,
+    correction_radius_margin: float = 1.05,
+):
+    """Plan a direct reverse path first, then a straight-to-correction fallback.
+
+    Direct mode:
+      one reverse double-clothoid from the measured start pose to the goal.
+
+    Fallback mode:
+      1. Use the sign of goal_x in reverse-travel coordinates to choose the
+         correction-point side: behind for positive goal_x, ahead otherwise.
+      2. Drive straight to the point on the initial vehicle longitudinal axis.
+      3. Reverse along a double-clothoid from that point to the goal.
+
+    A point behind the robot gives one continuous reverse manoeuvre. A point
+    ahead requires a straight forward segment, a verified stop, then reverse.
+
+    The correction point distance is solved for each arcRatio so the final
+    clothoid satisfies the vehicle's minimum turning radius. It is never
+    offset laterally from the start line.
+    """
+    values = (
+        arc_ratio_min, arc_ratio_max, arc_ratio_step,
+        vehicle_length, vehicle_width, rear_offset, clearance, sample_step,
+        approach_search_max_m, approach_search_step_m, correction_radius_margin,
+    )
+    if not all(math.isfinite(float(value)) for value in values):
+        raise ValueError("Planner search and vehicle geometry values must be finite")
+    if arc_ratio_min <= 0.0 or arc_ratio_max < arc_ratio_min or arc_ratio_step <= 0.0:
+        raise ValueError("Invalid arc-ratio search range")
+    if vehicle_length <= 0.0 or vehicle_width <= 0.0:
+        raise ValueError("Vehicle dimensions must be positive")
+    if not 0.0 <= rear_offset < vehicle_length:
+        raise ValueError("rear axle offset must be in [0, vehicle_length)")
+    if clearance < 0.0 or sample_step <= 0.0:
+        raise ValueError("Collision clearance must be nonnegative and sample step positive")
+    if approach_search_max_m <= 0.0 or approach_search_step_m <= 0.0:
+        raise ValueError("Straight-approach search distances must be positive")
+    if correction_radius_margin < 1.0:
+        raise ValueError("correction_radius_margin must be at least 1.0")
+    if obstacle_map is not None and obstacle_map.get("frame_id") is None:
+        raise ValueError("Obstacle map has no frame_id")
+
+    goal_x = float(params.get("goal_x", params.get("xf", 2.5)))
+    goal_y = float(params.get("goal_y", params.get("yf", 2.0)))
+    ds = float(params["ds"])
+    speed = float(params["constant_speed_mps"])
+    wheelbase = float(params["wheelbase"])
+    delta_limit_deg = float(params["delta_max_deg"])
+    if not all(
+        math.isfinite(value)
+        for value in (goal_x, goal_y, ds, speed, wheelbase, delta_limit_deg)
+    ):
+        raise ValueError("Goal coordinates and motion parameters must be finite")
+    if ds <= 0.0 or speed <= 0.0 or wheelbase <= 0.0:
+        raise ValueError("ds, speed and wheelbase must be positive")
+    if not 0.0 < delta_limit_deg < 45.0:
+        raise ValueError("delta_max_deg must be between 0 and 45 degrees")
+
+    px, py, yaw = (float(value) for value in start_pose)
+    if not all(math.isfinite(value) for value in (px, py, yaw)):
+        raise ValueError("Start odometry pose must be finite")
+
+    reverse_yaw = yaw + math.pi
+    cosine = math.cos(reverse_yaw)
+    sine = math.sin(reverse_yaw)
+
+    def reverse_vector_to_world(
+        vx: float,
+        vy: float,
+    ) -> tuple[float, float]:
+        return (
+            px + cosine * vx - sine * vy,
+            py + sine * vx + cosine * vy,
+        )
+
+    goal_world = reverse_vector_to_world(goal_x, goal_y)
+
+    count = int(round((arc_ratio_max - arc_ratio_min) / arc_ratio_step))
+    ratios = [
+        round(arc_ratio_min + index * arc_ratio_step, 8)
+        for index in range(count + 1)
+    ]
+    if not math.isclose(ratios[-1], arc_ratio_max, abs_tol=1e-8):
+        raise ValueError("Arc-ratio range must be divisible by the search step")
+    rectangles = obstacle_map["rectangles"] if obstacle_map is not None else []
+
+    minimum_radius = wheelbase / math.tan(math.radians(delta_limit_deg))
+    rate_limit_deg_s = float(params.get("max_steering_rate_deg_s", 45.0))
+
+    # First priority: direct one-manoeuvre reverse parking, sweeping every
+    # configured arcRatio before considering any correction point.
+    direct_feasible = []
+    direct_diagnostic_paths = []
+    direct_geometry_rejections = []
+    direct_rejected_collision = 0
+    direct_rejected_steering = 0
+    direct_rejected_rate = 0
+    direct_first_collision = None
+
+    for ratio in ratios:
+        direct_params = dict(params)
+        direct_params.update(
+            {
+                "x0": 0.0,
+                "y0": 0.0,
+                "xf": goal_x,
+                "yf": goal_y,
+                "theta0": 0.0,
+                "arcRatio": ratio,
+            }
+        )
+        try:
+            direct_plan = build_plan(
+                direct_params,
+                enforce_vehicle_limits=False,
+            )
+            direct_x, direct_y, direct_yaw = transform_plan_to_pose(
+                direct_plan, (px, py, yaw)
+            )
+        except (ValueError, FloatingPointError, OverflowError) as exc:
+            direct_geometry_rejections.append(
+                {"arc_ratio": float(ratio), "reason": str(exc)}
+            )
+            continue
+
+        direct_radius = float(direct_plan["Rmin"])
+        direct_max_delta = float(direct_plan["max_delta_deg"])
+        direct_rate = math.degrees(
+            float(np.max(np.abs(np.asarray(direct_plan["delta_ds"]))))
+            * speed
+        )
+        radius_violation = (
+            math.isfinite(direct_radius)
+            and direct_radius + 1e-9 < minimum_radius
+        )
+        angle_violation = direct_max_delta > delta_limit_deg + 1e-7
+        rate_violation = direct_rate > rate_limit_deg_s + 1e-7
+        steering_violation = radius_violation or angle_violation
+
+        collision = (
+            _first_collision(
+                np.asarray(direct_x, dtype=float),
+                np.asarray(direct_y, dtype=float),
+                np.asarray(direct_yaw, dtype=float),
+                rectangles,
+                vehicle_length,
+                vehicle_width,
+                rear_offset,
+                clearance,
+                sample_step,
+            )
+            if rectangles
+            else None
+        )
+
+        if collision is not None:
+            direct_rejected_collision += 1
+            if direct_first_collision is None:
+                direct_first_collision = collision
+        if steering_violation:
+            direct_rejected_steering += 1
+        if rate_violation:
+            direct_rejected_rate += 1
+
+        if collision is not None or steering_violation or rate_violation:
+            has_steering_error = steering_violation or rate_violation
+            if collision is not None and has_steering_error:
+                reason_code = "steering_and_collision"
+                reason = "direct path violates steering/rate limits and collides"
+            elif collision is not None:
+                reason_code = "collision"
+                reason = (
+                    f"direct path collision with {collision['obstacle']} near "
+                    f"({collision['x']:.2f}, {collision['y']:.2f}) m"
+                )
+            else:
+                reason_code = "steering_limit"
+                reason = (
+                    f"direct path Rmin={direct_radius:.3f} m "
+                    f"(required >= {minimum_radius:.3f} m), "
+                    f"peak steering={direct_max_delta:.2f} deg "
+                    f"(limit {delta_limit_deg:.2f} deg), "
+                    f"steering rate={direct_rate:.2f} deg/s "
+                    f"(limit {rate_limit_deg_s:.2f} deg/s)"
+                )
+            direct_diagnostic_paths.append(
+                {
+                    "arc_ratio": float(ratio),
+                    "mode": "direct",
+                    "x": np.asarray(direct_x, dtype=float).copy(),
+                    "y": np.asarray(direct_y, dtype=float).copy(),
+                    "reason_code": reason_code,
+                    "reason": reason,
+                    "r_min": direct_radius,
+                    "r_min_allowed": minimum_radius,
+                    "max_delta_deg": direct_max_delta,
+                    "delta_limit_deg": delta_limit_deg,
+                    "max_steering_rate_deg_s": direct_rate,
+                    "steering_rate_limit_deg_s": rate_limit_deg_s,
+                    "collision": collision,
+                }
+            )
+            continue
+
+        direct_feasible.append(
+            (
+                float(direct_plan["length"]),
+                float(ratio),
+                direct_plan,
+                direct_x,
+                direct_y,
+                direct_yaw,
+            )
+        )
+
+    if direct_feasible:
+        direct_feasible.sort(key=lambda item: (item[0], item[1]))
+        direct_length, direct_ratio, direct_plan, direct_x, direct_y, direct_yaw = (
+            direct_feasible[0]
+        )
+        direct_plan.update(
+            {
+                "planning_mode": "direct",
+                "maneuver_count": 1,
+                "first_segment_direction": "reverse",
+                "gear_change_s": None,
+                "approach_length": 0.0,
+                "correction_to_goal_length": direct_length,
+                "correction_point": None,
+                "goal_world": {"x": float(goal_world[0]), "y": float(goal_world[1])},
+                "arcRatio": float(direct_ratio),
+            }
+        )
+        direct_search = {
+            "planning_mode": "direct",
+            "direct_candidates_tested": len(ratios),
+            "fallback_candidates_tested": 0,
+            "candidates_tested": len(ratios),
+            "geometrically_invalid": len(direct_geometry_rejections),
+            "steering_limit_failures": direct_rejected_steering,
+            "steering_rate_failures": direct_rejected_rate,
+            "colliding": direct_rejected_collision,
+            "collision_free": len(direct_feasible),
+            "selected_arc_ratio": float(direct_ratio),
+            "selected_length_m": float(direct_length),
+        }
+        direct_plan["collision_search"] = direct_search
+        return direct_plan, direct_x, direct_y, direct_yaw, direct_search
+
+    # Fallback: choose the side of the correction point from the signed
+    # longitudinal goal coordinate in the reverse-travel frame.
+    # goal_x > 0: point behind the robot, straight reverse, then reverse clothoid.
+    # goal_x <= 0: point in front, straight forward, stop, then reverse clothoid.
+    correction_side = 1.0 if goal_x > 0.0 else -1.0
+    fallback_max_distance = float(approach_search_max_m)
+    if correction_side > 0.0:
+        fallback_max_distance = min(
+            fallback_max_distance,
+            goal_x - approach_search_step_m,
+        )
+    if fallback_max_distance <= 0.0:
+        raise ValueError(
+            "The goal is too close to place the correction point on the "
+            "selected side of the robot"
+        )
+
+    correction_point_world = None
+    fallback_feasible = []
+    fallback_diagnostic_paths = []
+    fallback_geometry_rejections = []
+    fallback_rejected_collision = 0
+    fallback_rejected_steering = 0
+    fallback_rejected_rate = 0
+    fallback_first_collision = None
+    fallback_candidates_tested = 0
+    first_fallback_geometry_error = None
+
+    for ratio in ratios:
+        try:
+            minimum_approach = _minimum_straight_approach_distance(
+                params,
+                goal_x,
+                goal_y,
+                float(ratio),
+                minimum_radius,
+                fallback_max_distance,
+                approach_search_step_m,
+                correction_radius_margin,
+            )
+        except (ValueError, FloatingPointError, OverflowError) as exc:
+            fallback_geometry_rejections.append(
+                {"arc_ratio": float(ratio), "reason": str(exc)}
+            )
+            if first_fallback_geometry_error is None:
+                first_fallback_geometry_error = str(exc)
+            continue
+
+        distance_values = np.arange(
+            minimum_approach,
+            fallback_max_distance + 0.5 * approach_search_step_m,
+            approach_search_step_m,
+        )
+        for approach_distance_value in distance_values:
+            approach_distance = float(approach_distance_value)
+            if approach_distance > fallback_max_distance + 1e-9:
+                continue
+
+            # correction_side is measured in reverse-frame X. Convert it to
+            # the world/body axis: +1 is behind (reverse), -1 is ahead (forward).
+            correction_world = (
+                px - correction_side * approach_distance * math.cos(yaw),
+                py - correction_side * approach_distance * math.sin(yaw),
+            )
+            if correction_point_world is None:
+                correction_point_world = correction_world
+
+            second_params = dict(params)
+            second_params.update(
+                {
+                    "x0": 0.0,
+                    "y0": 0.0,
+                    "xf": goal_x - correction_side * approach_distance,
+                    "yf": goal_y,
+                    "theta0": 0.0,
+                    "arcRatio": ratio,
+                }
+            )
+            try:
+                second_plan = build_plan(
+                    second_params,
+                    enforce_vehicle_limits=False,
+                )
+                second_x, second_y, second_yaw = transform_plan_to_pose(
+                    second_plan,
+                    (correction_world[0], correction_world[1], yaw),
+                )
+                # The odometry yaw may be represented as -pi while the
+                # generated reverse template starts at +pi (or vice versa).
+                # These are the same physical heading, but concatenating the
+                # raw values would create a false 2*pi jump and make the
+                # controller interpolate a bogus heading at the correction
+                # point. Shift the entire reverse-leg angle sequence by an
+                # integer number of turns so its first sample matches the
+                # exact unwrapped heading used by the straight approach.
+                yaw_turns = round(
+                    (float(yaw) - float(second_yaw[0])) / (2.0 * math.pi)
+                )
+                second_yaw = (
+                    np.asarray(second_yaw, dtype=float)
+                    + yaw_turns * 2.0 * math.pi
+                )
+            except (ValueError, FloatingPointError, OverflowError) as exc:
+                fallback_geometry_rejections.append(
+                    {
+                        "arc_ratio": float(ratio),
+                        "approach_distance_m": approach_distance,
+                        "reason": str(exc),
+                    }
+                )
+                if first_fallback_geometry_error is None:
+                    first_fallback_geometry_error = str(exc)
+                continue
+
+            second_radius = float(second_plan["Rmin"])
+            second_max_delta = float(second_plan["max_delta_deg"])
+            second_rate = math.degrees(
+                float(np.max(np.abs(np.asarray(second_plan["delta_ds"]))))
+                * speed
+            )
+            radius_violation = (
+                math.isfinite(second_radius)
+                and second_radius + 1e-9 < minimum_radius
+            )
+            angle_violation = second_max_delta > delta_limit_deg + 1e-7
+            rate_violation = second_rate > rate_limit_deg_s + 1e-7
+            steering_violation = radius_violation or angle_violation
+
+            straight_count = max(
+                2, int(math.ceil(approach_distance / ds))
+            )
+            straight_s = np.linspace(0.0, approach_distance, straight_count + 1)
+            straight_x = (
+                px
+                - correction_side * straight_s * math.cos(yaw)
+            )
+            straight_y = (
+                py
+                - correction_side * straight_s * math.sin(yaw)
+            )
+            straight_yaw = np.full_like(straight_s, yaw, dtype=float)
+            second_s = np.asarray(second_plan["s"], dtype=float)
+            path_x = np.concatenate((straight_x, np.asarray(second_x)[1:]))
+            path_y = np.concatenate((straight_y, np.asarray(second_y)[1:]))
+            path_yaw = np.concatenate((straight_yaw, np.asarray(second_yaw)[1:]))
+            path_s = np.concatenate((straight_s, approach_distance + second_s[1:]))
+
+            delta = np.concatenate(
+                (
+                    np.zeros(len(straight_s), dtype=float),
+                    np.asarray(second_plan["delta"], dtype=float)[1:],
+                )
+            )
+            kappa = np.concatenate(
+                (
+                    np.zeros(len(straight_s), dtype=float),
+                    np.asarray(second_plan["kappa"], dtype=float)[1:],
+                )
+            )
+
+            # If the correction point is in front, travel forward to it,
+            # stop, then change to reverse for the final clothoid. If the
+            # correction point is behind, both segments are reverse.
+            if correction_side < 0.0:
+                speed_profile = np.full(len(path_s), -speed, dtype=float)
+                speed_profile[:len(straight_s)] = speed
+                speed_profile[len(straight_s) - 1] = 0.0
+                gear_change_s = float(approach_distance)
+                maneuver_count = 2
+                first_segment_direction = "forward"
+            else:
+                speed_profile = np.full(len(path_s), -speed, dtype=float)
+                gear_change_s = None
+                maneuver_count = 1
+                first_segment_direction = "reverse"
+
+            collision = (
+                _first_collision(
+                    path_x,
+                    path_y,
+                    path_yaw,
+                    rectangles,
+                    vehicle_length,
+                    vehicle_width,
+                    rear_offset,
+                    clearance,
+                    sample_step,
+                )
+                if rectangles
+                else None
+            )
+
+            fallback_candidates_tested += 1
+            if collision is not None:
+                fallback_rejected_collision += 1
+                if fallback_first_collision is None:
+                    fallback_first_collision = collision
+            if steering_violation:
+                fallback_rejected_steering += 1
+            if rate_violation:
+                fallback_rejected_rate += 1
+
+            if collision is not None or steering_violation or rate_violation:
+                has_steering_error = steering_violation or rate_violation
+                if collision is not None and has_steering_error:
+                    reason_code = "steering_and_collision"
+                    reason = "steering/rate limit and obstacle collision"
+                elif collision is not None:
+                    reason_code = "collision"
+                    reason = (
+                        f"collision with {collision['obstacle']} near "
+                        f"({collision['x']:.2f}, {collision['y']:.2f}) m"
+                    )
+                else:
+                    reason_code = "steering_limit"
+                    reason = (
+                        f"Rmin={second_radius:.3f} m "
+                        f"(required >= {minimum_radius:.3f} m), "
+                        f"peak steering={second_max_delta:.2f} deg "
+                        f"(limit {delta_limit_deg:.2f} deg), "
+                        f"steering rate={second_rate:.2f} deg/s "
+                        f"(limit {rate_limit_deg_s:.2f} deg/s)"
+                    )
+                fallback_diagnostic_paths.append(
+                    {
+                        "arc_ratio": float(ratio),
+                        "approach_distance_m": approach_distance,
+                        "correction_side": (
+                            "behind" if correction_side > 0.0 else "ahead"
+                        ),
+                        "mode": "straight_approach",
+                        "x": path_x.copy(),
+                        "y": path_y.copy(),
+                        "reason_code": reason_code,
+                        "reason": reason,
+                        "r_min": second_radius,
+                        "r_min_allowed": minimum_radius,
+                        "max_delta_deg": second_max_delta,
+                        "delta_limit_deg": delta_limit_deg,
+                        "max_steering_rate_deg_s": second_rate,
+                        "steering_rate_limit_deg_s": rate_limit_deg_s,
+                        "collision": collision,
+                    }
+                )
+                continue
+
+            combined = dict(second_plan)
+            combined.update(
+                {
+                    "planning_mode": "straight_approach",
+                    "s": path_s,
+                    "x": path_x,
+                    "y": path_y,
+                    "theta": path_yaw,
+                    "theta_path": path_yaw - math.pi,
+                    "kappa": kappa,
+                    "delta": delta,
+                    "delta_ds": np.gradient(delta, path_s),
+                    "v": speed_profile,
+                    "length": float(path_s[-1]),
+                    "end_x": float(goal_x),
+                    "end_y": float(goal_y),
+                    "endpoint_error": math.hypot(
+                        float(path_x[-1]) - goal_world[0],
+                        float(path_y[-1]) - goal_world[1],
+                    ),
+                    "arcRatio": float(ratio),
+                    "correction_point": {
+                        "correction_x": -correction_side * approach_distance,
+                        "correction_y": 0.0,
+                        "world_x": float(correction_world[0]),
+                        "world_y": float(correction_world[1]),
+                        "offset_from_start_x_m": float(
+                            -correction_side * approach_distance
+                        ),
+                        "offset_from_start_y_m": 0.0,
+                        "offset_from_goal_x": float(
+                            correction_world[0] - goal_world[0]
+                        ),
+                        "offset_from_goal_y": float(
+                            correction_world[1] - goal_world[1]
+                        ),
+                        "side": "behind" if correction_side > 0.0 else "ahead",
+                    },
+                    "goal_world": {
+                        "x": float(goal_world[0]),
+                        "y": float(goal_world[1]),
+                    },
+                    "straight_length": float(approach_distance),
+                    "approach_length": float(approach_distance),
+                    "correction_to_goal_length": float(second_s[-1]),
+                    "gear_change_s": gear_change_s,
+                    "maneuver_count": maneuver_count,
+                    "first_segment_direction": first_segment_direction,
+                    "r_min_first": math.inf,
+                    "r_min_second": second_radius,
+                    "max_delta_deg": second_max_delta,
+                    "max_steering_rate_deg_s": second_rate,
+                    "collision_search": {},
+                }
+            )
+            total_length = float(combined["length"])
+            fallback_feasible.append(
+                (
+                    total_length,
+                    float(ratio),
+                    approach_distance,
+                    combined,
+                    path_x,
+                    path_y,
+                    path_yaw,
+                )
+            )
+            # The first collision-free distance is the shortest usable
+            # correction point for this arcRatio; farther points are longer.
+            break
+
+    if not fallback_feasible:
+        first_collision = fallback_first_collision or direct_first_collision
+        detail = ""
+        if first_collision:
+            detail = (
+                f"; first detected collision with '{first_collision['obstacle']}' "
+                f"near ({first_collision['x']:.3f}, {first_collision['y']:.3f}) m"
+            )
+        geometry_detail = (
+            f"; first fallback geometry rejection: {first_fallback_geometry_error}"
+            if first_fallback_geometry_error else ""
+        )
+        message = (
+            f"No executable straight-correction-point trajectory found: "
+            f"direct candidates={len(ratios)}, direct steering failures="
+            f"{direct_rejected_steering}, direct collisions="
+            f"{direct_rejected_collision}; fallback candidates="
+            f"{fallback_candidates_tested}, fallback steering failures="
+            f"{fallback_rejected_steering}, fallback rate failures="
+            f"{fallback_rejected_rate}, fallback collisions="
+            f"{fallback_rejected_collision}, fallback unconstructable="
+            f"{len(fallback_geometry_rejections)}{detail}{geometry_detail}"
+        )
+        all_diagnostic_paths = (
+            direct_diagnostic_paths + fallback_diagnostic_paths
+        )
+        all_geometry_rejections = (
+            direct_geometry_rejections + fallback_geometry_rejections
+        )
+        if correction_point_world is None:
+            diagnostic_side = 1.0 if goal_x > 0.0 else -1.0
+            diagnostic_distance = (
+                approach_search_step_m
+                if diagnostic_side > 0.0
+                else min(
+                    approach_search_max_m,
+                    abs(goal_x) + approach_search_step_m,
+                )
+            )
+            correction_point_world = (
+                px - diagnostic_side * diagnostic_distance * math.cos(yaw),
+                py - diagnostic_side * diagnostic_distance * math.sin(yaw),
+            )
+        raise CorrectionPointPlanningError(
+            message,
+            diagnostic_paths=all_diagnostic_paths,
+            geometry_rejections=all_geometry_rejections,
+            correction_point_world=correction_point_world,
+            goal_world=goal_world,
+        )
+
+    fallback_feasible.sort(key=lambda item: (item[0], item[2], item[1]))
+    (
+        total_length,
+        selected_ratio,
+        selected_approach_distance,
+        selected_plan,
+        path_x,
+        path_y,
+        path_yaw,
+    ) = fallback_feasible[0]
+    search_info = {
+        "planning_mode": "straight_approach",
+        "direct_candidates_tested": len(ratios),
+        "fallback_candidates_tested": fallback_candidates_tested,
+        "candidates_tested": len(ratios) + fallback_candidates_tested,
+        "direct_geometrically_invalid": len(direct_geometry_rejections),
+        "direct_steering_limit_failures": direct_rejected_steering,
+        "direct_steering_rate_failures": direct_rejected_rate,
+        "direct_colliding": direct_rejected_collision,
+        "fallback_steering_limit_failures": fallback_rejected_steering,
+        "fallback_steering_rate_failures": fallback_rejected_rate,
+        "fallback_colliding": fallback_rejected_collision,
+        "fallback_collision_free": len(fallback_feasible),
+        "collision_free": len(fallback_feasible),
+        "selected_arc_ratio": float(selected_ratio),
+        "selected_approach_distance_m": float(selected_approach_distance),
+        "selected_correction_side": selected_plan["correction_point"]["side"],
+        "selected_first_segment_direction": selected_plan["first_segment_direction"],
+        "selected_length_m": float(total_length),
+    }
+    selected_plan["collision_search"] = search_info
+    return selected_plan, path_x, path_y, path_yaw, search_info
+

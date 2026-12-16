@@ -1,112 +1,190 @@
 MTRACKER CAR – KRÓTKA INSTRUKCJA URUCHAMIANIA
 ============================================
 
-PRZED STARTEM
--------------
-Włącz robota.
-Otwórz DWA okna terminala.
+AKTUALNY BRANCH: feature/correction-point-parking
+COMMIT: 15b868d7cc8abbbcf88e70a0cc6b014a238cbef0
+TESTY PLANERA: 7/7 zaliczone w GitHub Actions
+REPO: https://github.com/Necron335/MTracker_Car
 
-OKNO 1 – URUCHOMIENIE ROBOTA I KONTROLERA
-----------------------------------------
-Wklej po kolei:
 
-cd ~/ros2_workspace
-source /opt/ros/jazzy/setup.bash
-source install/setup.bash
-
-Teraz uruchom projekt:
-
-ros2 launch mtrackercar clothoid_reverse.launch.py xf:=2.5 yf:=1.0 theta0:=0.0 arcRatio:=1.0 constant_speed_mps:=0.1 enable_motion:=true
-
-Co to robi?
-- Uruchamia sterownik robota.
-- Uruchamia kontroler klotoidy.
-- Uruchamia rejestrator danych.
-- Ustawia punkt końcowy (2.5, 1.0) m.
-- Ustawia prędkość 0.1 m/s.
-
-NIE ZAMYKAJ TEGO OKNA. Zostaw je uruchomione.
-
-OKNO 2 – ROZPOCZĘCIE JAZDY
---------------------------
-Otwórz drugie okno terminala. Wklej:
-
-cd ~/ros2_workspace
-source /opt/ros/jazzy/setup.bash
-source install/setup.bash
-
-Następnie rozpocznij jazdę:
-
-ros2 service call /clothoid_reverse_controller/start std_srvs/srv/Trigger "{}"
-
-Robot powinien rozpocząć przejazd. Przed wywołaniem komendy robot musi stać nieruchomo.
-
-ZATRZYMANIE
------------
-Aby przerwać przejazd, w OKNIE 2 wpisz:
-
-ros2 service call /clothoid_reverse_controller/cancel std_srvs/srv/Trigger "{}"
-
-Po zakończeniu przejazdu kontroler powinien sam zatrzymać robota.
-
-GDZIE SĄ WYKRESY I ZAPISANE DANE?
----------------------------------
-Wyniki są zapisywane w katalogu:
-
-~/mtracker_runs
-
-Wyświetl zapisane przejazdy:
-
-ls -lt ~/mtracker_runs
-
-Każdy przejazd ma osobny katalog. W środku znajdują się m.in. pliki CSV z odometrią, trajektorią i kątem skrętu oraz wykresy PNG/PDF i plik z parametrami.
-
-Jeżeli chcesz ponownie wygenerować wykresy, podaj katalog konkretnego przejazdu:
-
-ros2 run mtrackercar plot_clothoid_run ~/mtracker_runs/NAZWA_KATALOGU
-
-Zamiast NAZWA_KATALOGU wpisz nazwę katalogu widoczną po komendzie `ls -lt ~/mtracker_runs`.
-
-JEŚLI ZMIENIAŁEŚ KOD
---------------------
-Po zmianach w plikach projektu przebuduj pakiet:
+1. AKTUALIZACJA KODU I BUDOWANIE (po pobraniu zmian)
+----------------------------------------------------
+cd ~/ros2_workspace/src/MTracker_Car
+git fetch origin
+git switch feature/correction-point-parking
+git pull --ff-only origin feature/correction-point-parking
 
 cd ~/ros2_workspace
 source /opt/ros/jazzy/setup.bash
 colcon build --packages-select mtrackercar --symlink-install
 source install/setup.bash
 
-Potem uruchom projekt od początku, zgodnie z instrukcją OKNO 1 i OKNO 2.
+Jeśli branch nie istnieje lokalnie, zamiast git switch wykonaj:
+git switch --track -c feature/correction-point-parking origin/feature/correction-point-parking
+
+
+2. PRZED STARTEM
+----------------
+- Włącz robota i podłącz go przez USB.
+- Ustaw samochód fizycznie w miejscu początkowym.
+- Otwórz dwa terminale.
+
+WAŻNE PARAMETRY:
+- initial_yaw_deg – początkowa orientacja nadwozia względem osi +X układu odom.
+  Jeśli przód samochodu wskazuje -X, ustaw 180.0. Parametr ustawia odometrię,
+  ale nie obraca fizycznie samochodu.
+- goal_x / goal_y – punkt końcowy względem początku w układzie jazdy wstecznej:
+  +X wskazuje kierunek cofania, +Y lewą stronę patrząc w kierunku cofania.
+- delta_max_deg – mechaniczny limit kąta skrętu kół; domyślnie 14.9°.
+- max_steering_rate_deg_s – maksymalna szybkość zmiany kąta skrętu [°/s].
+  To NIE jest maksymalny kąt skrętu. Użyj wartości zmierzonej dla serwa.
+- constant_speed_mps – prędkość jazdy w m/s.
+
+
+3. OKNO 1 – URUCHOMIENIE ROBOTA, KONTROLERA I RVIZ
+--------------------------------------------------
+Wklej:
+
+cd ~/ros2_workspace
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+
+Uruchom projekt:
+
+ros2 launch mtrackercar clothoid_reverse.launch.py \
+  obstacle_file:=example_recess.yaml \
+  reset_odom_x:=0.0 \
+  reset_odom_y:=0.0 \
+  initial_yaw_deg:=180.0 \
+  goal_x:=1.75 \
+  goal_y:=-0.2 \
+  constant_speed_mps:=0.05 \
+  delta_max_deg:=14.9 \
+  max_steering_rate_deg_s:=15.8 \
+  arc_ratio_search_min:=0.10 \
+  arc_ratio_search_max:=3.00 \
+  arc_ratio_search_step:=0.05 \
+  enable_motion:=true \
+  rviz:=true
+
+Wartości goal_x i goal_y zmień zgodnie z wymaganym punktem parkowania.
+Wartość 15.8°/s jest przykładową wartością z dotychczasowych prób –
+nie traktuj jej jako potwierdzonego pomiaru szybkości serwa.
+
+Planer sprawdza 59 wartości arcRatio: 0.10–3.00, krok 0.05.
+Najpierw szuka bezpośredniego parkowania jednym manewrem. Jeśli żadna
+bezpośrednia trasa nie spełnia ograniczeń, próbuje wariantu z punktem
+dojazdowym względem celu.
+
+Zostaw OKNO 1 uruchomione.
+
+
+4. OKNO 2 – PODGLĄD TRAJEKTORII
+--------------------------------
+Otwórz drugi terminal:
+
+cd ~/ros2_workspace
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+
+Zawsze najpierw wykonaj preview:
+
+ros2 service call /clothoid_reverse_controller/preview std_srvs/srv/Trigger '{}'
+
+Poczekaj na odpowiedź. Przeszukiwanie 59 wariantów może potrwać.
+Sprawdź trajektorię i przeszkody w RViz.
+
+Możliwe poprawne wyniki:
+- Direct one-manoeuvre reverse plan ready – parkowanie bezpośrednie,
+  jednym manewrem; punkt dojazdowy nie jest potrzebny.
+- Direct reverse path was infeasible; fixed-approach fallback ready –
+  bezpośrednia trasa jest niewykonalna; użyty zostanie punkt dojazdowy.
+
+Jeżeli preview zwróci success=False, NIE uruchamiaj start.
+Najpierw sprawdź komunikat błędu i trajektorie diagnostyczne w RViz.
+
+UWAGA: enable_motion:=true zezwala na ruch, ale sam launch nie rozpoczyna
+jazdy. Przy enable_motion:=false można zrobić preview, ale /start odmówi
+uruchomienia napędu. Aby później jechać, uruchom launch ponownie z true.
+
+
+5. OKNO 2 – ROZPOCZĘCIE JAZDY
+-----------------------------
+Dopiero po success=True i sprawdzeniu trajektorii w RViz wykonaj:
+
+ros2 service call /clothoid_reverse_controller/start std_srvs/srv/Trigger '{}'
+
+Robot ruszy dopiero po wywołaniu /start. Przed startem kontroler sprawdza
+m.in. świeżość odometrii i diagnostyki szeregowej, zatrzymanie robota oraz
+czy jego pozycja nie zmieniła się od czasu preview.
+Jeżeli po preview przesuniesz lub obrócisz samochód, wykonaj preview ponownie.
+
+
+6. ZATRZYMANIE
+--------------
+W OKNIE 2 wykonaj:
+
+ros2 service call /clothoid_reverse_controller/cancel std_srvs/srv/Trigger '{}'
+
+Kontroler wyśle polecenie zerowej prędkości. Nie zamykaj OKNA 1 przez Ctrl+C
+podczas normalnej jazdy, zanim nie wyślesz /cancel.
+
+
+7. ZAPISANE DANE I WYKRESY
+--------------------------
+Dane są zapisywane w katalogu:
+
+~/mtracker_runs
+
+Lista przejazdów:
+
+ls -lt ~/mtracker_runs
+
+Każdy przejazd ma osobny katalog clothoid_run_.... Znajdują się w nim m.in.:
+- odometry.csv – zmierzona pozycja, orientacja i prędkość;
+- reference_path.csv – zaplanowana trajektoria;
+- steering.csv – zadany kąt skrętu;
+- parameters.json – parametry planu;
+- run_info.json – informacja o zakończeniu rejestracji.
+
+Wykresy dla konkretnego przejazdu:
+
+ros2 run mtrackercar plot_clothoid_run ~/mtracker_runs/NAZWA_KATALOGU
+
+Zamień NAZWA_KATALOGU na nazwę z ls -lt. Jeśli generowanie wykresu zgłosi
+brak matplotlib, wykonaj:
+
+sudo apt install python3-matplotlib
+
+CSV i JSON są zapisywane również wtedy, gdy wykresów nie uda się utworzyć.
+
+
+8. KOLEJNY PRZEJAZD / TESTY
+--------------------------
+Kontroler jest jednorazowy. Po zakończeniu, zatrzymaniu lub anulowaniu
+przejazdu zakończ launch w OKNIE 1 przez Ctrl+C i uruchom projekt ponownie.
+Przed kolejnym przejazdem zrób nowe preview, sprawdź RViz i dopiero potem start.
+
+Po zmianach w kodzie przebuduj pakiet:
+
+cd ~/ros2_workspace
+source /opt/ros/jazzy/setup.bash
+colcon build --packages-select mtrackercar --symlink-install
+source install/setup.bash
+
+Opcjonalne testy:
+
+colcon test --packages-select mtrackercar
+colcon test-result --test-result-base build/mtrackercar --verbose
+
 
 WAŻNE
------
-- Komendy `source` wykonuj w KAŻDYM nowo otwartym terminalu.
-- Najpierw uruchom OKNO 1, dopiero potem użyj komendy start w OKNIE 2.
-- Nie uruchamiaj drugiego kontrolera jazdy równolegle.
-- Przed startem upewnij się, że robot ma wolną przestrzeń do jazdy i możesz go bezpiecznie zatrzymać.
-
-
-SKIBIDI
-
-Nowe komendy URUCHAMIANIA
-
-
-student@student-NUC11TNKi5:~/ros2_workspace$ ros2 launch mtrackercar clothoid_reverse.launch.py   obstacle_file:=example_recess.yaml   reset_odom_x:=0.0   reset_odom_y:=0.0   reset_odom_theta:=3.14159265   x0:=0.0 y0:=0.0   xf:=1.35 yf:=0.6   theta0:=0.0   enable_motion:=true   rviz:=true
-
-
-
-student@student-NUC11TNKi5:~/ros2_workspace$ ros2 service call   /clothoid_reverse_controller/preview   std_srvs/srv/Trigger '{}'
-waiting for service to become available...
-requester: making request: std_srvs.srv.Trigger_Request()
-
-response:
-std_srvs.srv.Trigger_Response(success=True, message='Preview ready (no motion command sent): arcRatio=3.00, length=1.54 m, safe candidates=11/59')
-
-student@student-NUC11TNKi5:~/ros2_workspace$ ros2 service call   /clothoid_reverse_controller/start   std_srvs/srv/Trigger '{}'
-waiting for service to become available...
-requester: making request: std_srvs.srv.Trigger_Request()
-
-response:
-std_srvs.srv.Trigger_Response(success=True, message='Collision-free reverse clothoid selected: arcRatio=3.00, length=1.54 m, safe candidates=11/59, speed=-0.05 m/s')
-
-student@student-NUC11TNKi5:~/ros2_workspace$ 
+------
+- W KAŻDYM nowym terminalu wykonaj oba polecenia source.
+- Najpierw uruchom OKNO 1, potem preview w OKNIE 2, a dopiero później start.
+- Nie uruchamiaj /start, jeśli preview zwróci success=False.
+- Nie uruchamiaj drugiego kontrolera ani drugiego publishera na
+  /calibration/raw_command.
+- Przed ruchem zapewnij wolną przestrzeń i możliwość bezpiecznego zatrzymania.
+- Nie zwiększaj delta_max_deg ponad mechaniczny limit samochodu.
+- Stare parametry xf, yf, x0, y0, theta0 i reset_odom_theta nie są już używane.
