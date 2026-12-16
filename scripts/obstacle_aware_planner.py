@@ -1070,9 +1070,18 @@ def build_correction_point_plan(
             direct_geometry_rejections + fallback_geometry_rejections
         )
         if correction_point_world is None:
+            diagnostic_side = 1.0 if goal_x > 0.0 else -1.0
+            diagnostic_distance = (
+                approach_search_step_m
+                if diagnostic_side > 0.0
+                else min(
+                    approach_search_max_m,
+                    abs(goal_x) + approach_search_step_m,
+                )
+            )
             correction_point_world = (
-                px + approach_search_step_m * math.cos(yaw),
-                py + approach_search_step_m * math.sin(yaw),
+                px - diagnostic_side * diagnostic_distance * math.cos(yaw),
+                py - diagnostic_side * diagnostic_distance * math.sin(yaw),
             )
         raise CorrectionPointPlanningError(
             message,
@@ -1108,6 +1117,8 @@ def build_correction_point_plan(
         "collision_free": len(fallback_feasible),
         "selected_arc_ratio": float(selected_ratio),
         "selected_approach_distance_m": float(selected_approach_distance),
+        "selected_correction_side": selected_plan["correction_point"]["side"],
+        "selected_first_segment_direction": selected_plan["first_segment_direction"],
         "selected_length_m": float(total_length),
     }
     selected_plan["collision_search"] = search_info
