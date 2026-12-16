@@ -377,6 +377,7 @@ class ClothoidReverseController(Node):
             ),
             "computed_geometry": geometry,
             "plan_summary": summary,
+            "planning_mode": self.plan.get("planning_mode"),
             "correction_point": self.plan.get("correction_point"),
             "maneuver_count": self.plan.get("maneuver_count"),
             "first_segment_direction": self.plan.get("first_segment_direction"),
@@ -704,22 +705,34 @@ class ClothoidReverseController(Node):
 
             search_info = self._select_collision_free_plan()
             response.success = True
-            correction = self.plan["correction_point"]
-            response.message = (
-                f"Preview ready (no motion command sent): "
-                f"fixed approach=({correction['world_x']:.3f}, "
-                f"{correction['world_y']:.3f}) m, "
-                f"offset from goal=("
-                f"{correction['offset_from_goal_x']:.3f}, "
-                f"{correction['offset_from_goal_y']:.3f}) m, "
-                f"manoeuvres={self.plan['maneuver_count']}, "
-                f"start-to-approach={self.plan['approach_length']:.2f} m, "
-                f"approach-to-goal="
-                f"{self.plan['correction_to_goal_length']:.2f} m, "
-                f"arcRatio={self.plan['arcRatio']:.2f}, "
-                f"safe candidates={search_info['collision_free']}/"
-                f"{search_info['candidates_tested']}"
-            )
+            if self.plan.get("planning_mode") == "direct":
+                response.message = (
+                    "Direct one-manoeuvre reverse plan ready "
+                    "(no motion command sent): "
+                    f"length={self.path_length:.2f} m, "
+                    f"arcRatio={self.plan['arcRatio']:.2f}, "
+                    f"safe direct candidates={search_info['collision_free']}/"
+                    f"{search_info['candidates_tested']}. "
+                    "The fixed approach point is not needed."
+                )
+            else:
+                approach = self.plan["correction_point"]
+                response.message = (
+                    "Direct reverse path was infeasible; fixed-approach "
+                    "fallback ready (no motion command sent): "
+                    f"approach=({approach['world_x']:.3f}, "
+                    f"{approach['world_y']:.3f}) m, "
+                    f"offset from goal=("
+                    f"{approach['offset_from_goal_x']:.3f}, "
+                    f"{approach['offset_from_goal_y']:.3f}) m, "
+                    f"manoeuvres={self.plan['maneuver_count']}, "
+                    f"start-to-approach={self.plan['approach_length']:.2f} m, "
+                    f"approach-to-goal="
+                    f"{self.plan['correction_to_goal_length']:.2f} m, "
+                    f"arcRatio={self.plan['arcRatio']:.2f}, "
+                    f"safe fallback candidates={search_info['collision_free']}/"
+                    f"{search_info['candidates_tested']}"
+                )
             self._status(response.message)
         except CorrectionPointPlanningError as exc:
             # These paths deliberately violate a vehicle or obstacle
@@ -817,11 +830,20 @@ class ClothoidReverseController(Node):
             self.phase = "running"
 
             response.success = True
+            if self.plan.get("planning_mode") == "direct":
+                selected_description = "Direct one-manoeuvre reverse plan"
+                approach_description = ""
+            else:
+                selected_description = "Fixed-approach fallback plan"
+                approach = self.plan["correction_point"]
+                approach_description = (
+                    f"approach={approach['world_x']:.3f},"
+                    f"{approach['world_y']:.3f} m, "
+                )
             response.message = (
-                f"Collision-free fixed-approach plan selected: "
+                f"{selected_description} selected: "
                 f"manoeuvres={self.plan['maneuver_count']}, "
-                f"approach={self.plan['correction_point']['world_x']:.3f},"
-                f"{self.plan['correction_point']['world_y']:.3f} m, "
+                f"{approach_description}"
                 f"arcRatio={self.plan['arcRatio']:.2f}, "
                 f"length={self.path_length:.2f} m, "
                 f"safe candidates={search_info['collision_free']}/"
