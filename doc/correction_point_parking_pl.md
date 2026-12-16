@@ -1,6 +1,8 @@
 # Parkowanie z automatycznym punktem dojazdowym
 
-Ta gałąź planuje parkowanie w dwóch etapach. Najpierw wyznaczany jest punkt dojazdowy o stałym położeniu względem punktu końcowego. Następnie generowana jest klotoida łącząca punkt dojazdowy z celem. Dopiero potem planer wyznacza ścieżkę od aktualnej pozycji robota do punktu dojazdowego. Obydwie części mają wspólną styczną i są sprawdzane razem pod kątem ograniczeń pojazdu oraz kolizji.
+Planer działa priorytetowo w dwóch trybach. Najpierw sprawdza, czy da się wykonać całe parkowanie bezpośrednio, jednym manewrem cofania od aktualnej pozycji do celu. Jeżeli istnieje choć jeden kandydat spełniający ograniczenia pojazdu i niekolidujący z przeszkodami, wybierana jest najkrótsza taka trajektoria i punkt dojazdowy nie jest używany.
+
+Dopiero gdy wszystkie bezpośrednie warianty zostaną odrzucone, planer przechodzi do trybu awaryjnego z punktem dojazdowym stałym względem celu. Wtedy generuje klotoidę od punktu dojazdowego do celu, a następnie trasę od aktualnej pozycji do punktu dojazdowego. Oba odcinki są sprawdzane łącznie.
 
 
 ## Parametry
@@ -18,7 +20,7 @@ Ta gałąź planuje parkowanie w dwóch etapach. Najpierw wyznaczany jest punkt 
 
 Współrzędne celu są podawane w układzie odniesienia jazdy wstecznej, a nie bezpośrednio w globalnym układzie `odom`. Początkowa orientacja z odometrii obraca całą trajektorię do świata. Przyjęto, że końcowa orientacja nadwozia jest równoległa do początkowej.
 
-**Nowa definicja punktu dojazdowego:** punkt jest kotwiczony w układzie związanym z celem, a nie obliczany z początkowej pozycji robota. Jego przesunięcie poprzeczne wynosi `vehicle_width_m + collision_clearance_m` po stronie wskazanej znakiem `goal_y`. Dla `goal_y=0` przyjmowany jest prosty wjazd bez przesunięcia poprzecznego. Odległość wzdłużna jest dobierana numerycznie tak, aby klotoida od punktu dojazdowego do celu miała promień o 10% większy od minimalnego promienia wynikającego z `delta_max_deg`. Ten offset jest obliczany przed analizą pozycji startowej, więc pozostaje stały względem punktu końcowego dla wszystkich startów.
+**Tryb z punktem dojazdowym:** gdy bezpośrednie parkowanie jednym manewrem jest niewykonalne, punkt jest kotwiczony w układzie związanym z celem, a nie obliczany z początkowej pozycji robota. Jego przesunięcie poprzeczne wynosi `vehicle_width_m + collision_clearance_m` po stronie wskazanej znakiem `goal_y`. Dla `goal_y=0` przyjmowany jest prosty wjazd bez przesunięcia poprzecznego. Odległość wzdłużna jest dobierana numerycznie tak, aby klotoida od punktu dojazdowego do celu miała promień o 10% większy od minimalnego promienia wynikającego z `delta_max_deg`. Ten offset jest obliczany przed analizą pozycji startowej, więc pozostaje stały względem punktu końcowego dla wszystkich startów.
 
 Po ustaleniu punktu dojazdowego planer generuje odrębną podwójną klotoidę od pozycji startowej do tego punktu. Jeżeli punkt dojazdowy leży przed pojazdem, pierwszy odcinek jest jazdą do przodu; kontroler zatrzymuje samochód w punkcie dojazdowym i dopiero potem rozpoczyna cofanie do celu.
 
@@ -26,17 +28,18 @@ Każdy z dwóch odcinków jest sprawdzany względem minimalnego promienia, maksy
 
 ## Wybór manewru
 
-- Jeżeli punkt dojazdowy znajduje się za samochodem w kierunku jazdy wstecznej, pierwszy odcinek jest pokonywany do tyłu, a następnie robot kontynuuje cofanie po klotoidzie do celu.
-- Jeżeli punkt dojazdowy znajduje się przed samochodem w kierunku jazdy do przodu, pierwszy odcinek jest pokonywany do przodu po podwójnej klotoidzie. Robot zatrzymuje się w punkcie dojazdowym, po czym cofa po drugiej podwójnej klotoidzie do celu.
+1. **Bezpośredni jeden manewr:** robot cofa po jednej podwójnej klotoidzie od swojej aktualnej pozycji do celu. Ten wariant ma zawsze pierwszeństwo, jeżeli przechodzi kontrole promienia, kąta skrętu, szybkości serwa i kolizji.
+2. **Wariant z punktem dojazdowym:** używany wyłącznie wtedy, gdy żadna bezpośrednia trasa cofania nie jest wykonalna. Punkt dojazdowy jest stały względem celu. Robot jedzie do niego do przodu albo do tyłu, zależnie od położenia punktu; następnie cofa po klotoidzie do celu.
+3. Jeżeli dojazd do punktu dojazdowego wymaga jazdy do przodu, sterownik zatrzymuje samochód w tym punkcie i dopiero potem zmienia kierunek na wsteczny. Jeżeli oba odcinki są pokonywane wstecz, stanowią jeden ciągły manewr bez zmiany kierunku.
 
-W wariancie dwumanewrowym sterownik wymaga zmierzonego zatrzymania przed zmianą kierunku. Oba odcinki są sprawdzane razem pod kątem kolizji z przeszkodami oraz ograniczeń skrętu.
+Bezpośredni wariant jest sprawdzany przed wyznaczeniem punktu dojazdowego. Wariant zapasowy jest sprawdzany jako cała złożona trasa, z kontrolą kolizji i ograniczeń obu odcinków.
 
 Punkt dojazdowy nie jest już wyznaczany z równań (22)–(26) artykułu. Zamiast tego jest ustawiany względem celu według powyższej stałej reguły. Równania (22)–(26) pozostają w module jako funkcja obliczeniowa do porównań, ale nie uczestniczą w aktywnym planowaniu.
 
 ## RViz i usługi
 
 - Zielona linia `/clothoid_reverse_controller/reference_path` przedstawia pełną trasę.
-- Pomarańczowa sfera i etykieta `Approach point` oznaczają punkt dojazdowy, ustalony względem celu.
+- Pomarańczowa sfera i etykieta `Approach point` są widoczne wyłącznie w trybie zapasowym z punktem dojazdowym. Przy bezpośrednim parkowaniu marker punktu pośredniego nie jest publikowany.
 - Zielona sfera oznacza punkt końcowy.
 - Obrysy przeszkód i aktualna pozycja samochodu pozostają widoczne.
 - Gdy żaden kandydat nie spełnia ograniczeń, RViz pokazuje wszystkie wygenerowane odrzucone trajektorie: czerwone oznaczają przekroczenie limitu skrętu, pomarańczowe kolizję, a fioletowe oba problemy. Tekst diagnostyczny pokazuje także liczbę kandydatów, których geometrii nie udało się w ogóle skonstruować.
