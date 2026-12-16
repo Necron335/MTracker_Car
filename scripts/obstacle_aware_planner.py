@@ -391,6 +391,15 @@ def _minimum_straight_approach_distance(
             "in reverse-travel coordinates; goal_x must be positive"
         )
 
+    # Keep the correction point between the start and the goal along the
+    # reverse-travel axis; leave at least one search step for the final curve.
+    max_distance = min(float(max_distance), float(goal_x) - float(step))
+    if max_distance <= 0.0:
+        raise ValueError(
+            "The goal is too close to place a correction point behind the "
+            "robot and leave room for the final clothoid"
+        )
+
     target_radius = minimum_radius * radius_margin
 
     def radius_at(distance: float) -> float:
