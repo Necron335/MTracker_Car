@@ -1113,26 +1113,14 @@ class ClothoidReverseController(Node):
             correction.color.a = 1.0
         marker_array.markers.append(correction)
 
+        # Keep the orange correction-point sphere only. Publish DELETE for
+        # the former text marker so it is also removed from latched RViz state.
         correction_label = Marker()
         correction_label.header.frame_id = self.odom_frame or "odom"
         correction_label.header.stamp = stamp
         correction_label.ns = "correction_point"
         correction_label.id = 1003
-        correction_label.type = Marker.TEXT_VIEW_FACING
-        correction_label.action = (
-            Marker.ADD if self.correction_point_world is not None else Marker.DELETE
-        )
-        if self.correction_point_world is not None:
-            correction_label.pose.position.x = float(self.correction_point_world[0])
-            correction_label.pose.position.y = float(self.correction_point_world[1])
-            correction_label.pose.position.z = 0.30
-            correction_label.pose.orientation.w = 1.0
-            correction_label.scale.z = 0.10
-            correction_label.color.r = 1.0
-            correction_label.color.g = 0.75
-            correction_label.color.b = 0.10
-            correction_label.color.a = 1.0
-            correction_label.text = "Correction point"
+        correction_label.action = Marker.DELETE
         marker_array.markers.append(correction_label)
 
         if self.diagnostic_visualization_dirty:
@@ -1353,6 +1341,7 @@ class ClothoidReverseController(Node):
                     self.get_logger().info(
                         "Tracking: "
                         f"s={self.current_s:.2f}/{self.path_length:.2f} m, "
+                        f"speed={speed:+.3f} m/s, "
                         f"e_y={self.signed_cross_track_error:+.3f} m, "
                         f"e_heading={math.degrees(self.heading_error):+.2f} deg, "
                         f"delta_ff={math.degrees(steering_ff):+.2f} deg, "
@@ -1388,10 +1377,12 @@ class ClothoidReverseController(Node):
                             0,
                             min(junction_segment, len(self.s) - 2),
                         )
-                        self.current_s = max(
-                            self.current_s,
-                            float(self.gear_change_s),
-                        )
+                        # Discard any forward-approach overshoot from the
+                        # progress accumulator. The reverse clothoid begins
+                        # exactly at the gear-change station; retaining a
+                        # slightly larger forward-leg s can make its first
+                        # valid reverse projection look like backward travel.
+                        self.current_s = float(self.gear_change_s)
                     self.previous_pose = self.pose
                     self.phase = "running"
                     self.last_progress_at = now
