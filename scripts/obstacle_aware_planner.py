@@ -486,10 +486,13 @@ def build_correction_point_plan(
       one reverse double-clothoid from the measured start pose to the goal.
 
     Fallback mode:
-      1. Put the correction point on the initial vehicle longitudinal axis.
-      2. Drive straight forward from the start to that point.
-      3. Stop and reverse along a double-clothoid from the correction point
-         to the goal.
+      1. Put the correction point behind the vehicle on its initial
+         longitudinal axis.
+      2. Reverse straight from the start to that point.
+      3. Continue reversing along a double-clothoid to the goal.
+
+    The fallback is one continuous reverse manoeuvre; there is no gear change
+    or forced stop at the correction point.
 
     The correction point distance is solved for each arcRatio so the final
     clothoid satisfies the vehicle's minimum turning radius. It is never
@@ -1067,6 +1070,7 @@ def build_correction_point_plan(
         "fallback_steering_rate_failures": fallback_rejected_rate,
         "fallback_colliding": fallback_rejected_collision,
         "fallback_collision_free": len(fallback_feasible),
+        "collision_free": len(fallback_feasible),
         "selected_arc_ratio": float(selected_ratio),
         "selected_approach_distance_m": float(selected_approach_distance),
         "selected_length_m": float(total_length),
