@@ -723,18 +723,25 @@ class ClothoidReverseController(Node):
                 )
             else:
                 approach = self.plan["correction_point"]
+                first_segment_description = (
+                    "straight backward, then continue reversing"
+                    if self.plan["first_segment_direction"] == "reverse"
+                    else "straight forward, stop, then reverse"
+                )
+                correction_side = approach.get("side", "unknown")
                 response.message = (
-                    "Direct reverse path was infeasible; straight "
+                    "Direct reverse path was infeasible; adaptive "
                     "correction-point fallback ready (no motion command sent): "
-                    f"approach=({approach['world_x']:.3f}, "
+                    f"correction point is {correction_side} at "
+                    f"({approach['world_x']:.3f}, "
                     f"{approach['world_y']:.3f}) m, "
                     f"offset from start=("
                     f"{approach['offset_from_start_x_m']:.3f}, "
                     f"{approach['offset_from_start_y_m']:.3f}) m, "
-                    f"first segment is straight backward, "
+                    f"first segment is {first_segment_description}, "
                     f"manoeuvres={self.plan['maneuver_count']}, "
                     f"start-to-correction={self.plan['approach_length']:.2f} m, "
-                    f"approach-to-goal="
+                    f"correction-to-goal="
                     f"{self.plan['correction_to_goal_length']:.2f} m, "
                     f"arcRatio={self.plan['arcRatio']:.2f}, "
                     f"safe fallback candidates={search_info['collision_free']}/"
@@ -856,7 +863,7 @@ class ClothoidReverseController(Node):
                 f"safe candidates={search_info['collision_free']}/"
                 f"{search_info['candidates_tested']}, "
                 f"first direction={self.plan['first_segment_direction']}, "
-                f"reverse speed={-self.constant_speed:.2f} m/s"
+                f"clothoid reverse speed={-self.constant_speed:.2f} m/s"
             )
             self._status(response.message)
         except ValueError as exc:
