@@ -715,7 +715,6 @@ class ClothoidReverseController(Node):
         self.gear_change_done = False
         self.gear_change_started_at = 0.0
         self.gear_change_stable_since = None
-        self.gear_change_done_at = 0.0
         correction = selected_plan.get("correction_point", {})
         self.correction_point_world = (
             (float(correction["world_x"]), float(correction["world_y"]))
