@@ -243,15 +243,35 @@ def test_short_invalid_distance_is_skipped_when_a_later_straight_point_is_valid(
     assert geometry["Rmin"] >= minimum_radius * 1.05 - 1e-6
 
 
-def test_initial_yaw_rotates_path_and_straight_correction_axis():
+def test_initial_yaw_rotates_path_and_rear_correction_axis():
     params = base_params()
-    params["goal_x"] = 0.25
-    params["goal_y"] = -0.2
+    params["goal_x"] = 10.75
+    params["goal_y"] = -0.5
     params["max_steering_rate_deg_s"] = 100.0
     start = (2.0, -1.0, math.pi / 2.0)
-    plan, path_x, path_y, path_yaw, _ = build_correction_point_plan(
-        params, None, start
-    )
+
+    from obstacle_aware_planner import build_plan as real_build_plan
+
+    def reject_direct_candidates(candidate_params, enforce_vehicle_limits=True):
+        is_direct = (
+            math.isclose(float(candidate_params["xf"]), params["goal_x"])
+            and math.isclose(float(candidate_params["yf"]), params["goal_y"])
+        )
+        if is_direct:
+            raise ValueError("forced direct-candidate rejection for test")
+        return real_build_plan(
+            candidate_params,
+            enforce_vehicle_limits=enforce_vehicle_limits,
+        )
+
+    with patch(
+        "obstacle_aware_planner.build_plan",
+        side_effect=reject_direct_candidates,
+    ):
+        plan, path_x, path_y, path_yaw, _ = build_correction_point_plan(
+            params, None, start
+        )
+
     expected_goal_x = (
         start[0]
         + math.sin(start[2]) * params["goal_y"]
@@ -265,14 +285,18 @@ def test_initial_yaw_rotates_path_and_straight_correction_axis():
     correction = plan["correction_point"]
     offset_x = correction["world_x"] - start[0]
     offset_y = correction["world_y"] - start[1]
-    # The correction point must lie on the initial body-forward axis.
     cross_track_to_start_axis = (
         -math.sin(start[2]) * offset_x
         + math.cos(start[2]) * offset_y
     )
+    along_body_forward = (
+        math.cos(start[2]) * offset_x + math.sin(start[2]) * offset_y
+    )
     assert abs(cross_track_to_start_axis) < 1e-8
+    assert along_body_forward < 0.0
     assert math.isclose(float(path_x[0]), start[0], abs_tol=1e-8)
     assert math.isclose(float(path_y[0]), start[1], abs_tol=1e-8)
     assert math.isclose(float(path_x[-1]), expected_goal_x, abs_tol=1e-4)
     assert math.isclose(float(path_y[-1]), expected_goal_y, abs_tol=1e-4)
     assert math.isclose(float(path_yaw[0]), start[2], abs_tol=1e-8)
+    assert np.all(np.asarray(plan["v"]) < 0.0)
