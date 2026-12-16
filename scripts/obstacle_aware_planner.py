@@ -496,18 +496,17 @@ def build_correction_point_plan(
 
     goal_world = reverse_vector_to_world(goal_x, goal_y)
 
-    if obstacle_map is None:
-        ratios = [float(params.get("arcRatio", 1.0))]
-        rectangles = []
-    else:
-        count = int(round((arc_ratio_max - arc_ratio_min) / arc_ratio_step))
-        ratios = [
-            round(arc_ratio_min + index * arc_ratio_step, 8)
-            for index in range(count + 1)
-        ]
-        if not math.isclose(ratios[-1], arc_ratio_max, abs_tol=1e-8):
-            raise ValueError("Arc-ratio range must be divisible by the search step")
-        rectangles = obstacle_map["rectangles"]
+    # Arc-ratio optimisation is geometric and must not depend on whether
+    # obstacle checking is enabled. Always test the complete configured range
+    # for both the direct one-manoeuvre attempt and the fixed-approach fallback.
+    count = int(round((arc_ratio_max - arc_ratio_min) / arc_ratio_step))
+    ratios = [
+        round(arc_ratio_min + index * arc_ratio_step, 8)
+        for index in range(count + 1)
+    ]
+    if not math.isclose(ratios[-1], arc_ratio_max, abs_tol=1e-8):
+        raise ValueError("Arc-ratio range must be divisible by the search step")
+    rectangles = obstacle_map["rectangles"] if obstacle_map is not None else []
 
     # Stage 0: first try to park directly by reversing from the current pose
     # to the requested endpoint. If any candidate respects the complete
