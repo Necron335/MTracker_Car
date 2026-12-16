@@ -785,10 +785,10 @@ class ClothoidReverseController(Node):
         try:
             self._check_start_conditions()
 
-            # Planning all 59 arcRatio candidates can take several seconds.
-            # Do that in /preview while the vehicle is stationary.  The /start
-            # callback must stay short so the single-threaded executor can
-            # continue servicing odometry and the controller timer.
+            # Planning sweeps nine arcRatio candidates and may also inspect
+            # several rear correction-point distances. Do this in /preview
+            # while stationary; keep /start short so the executor can continue
+            # servicing odometry and the controller timer.
             if (
                 self.plan is None
                 or self.arc_search_info is None
