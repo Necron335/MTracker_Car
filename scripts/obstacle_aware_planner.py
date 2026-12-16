@@ -497,13 +497,13 @@ def build_correction_point_plan(
       one reverse double-clothoid from the measured start pose to the goal.
 
     Fallback mode:
-      1. Put the correction point behind the vehicle on its initial
-         longitudinal axis.
-      2. Reverse straight from the start to that point.
-      3. Continue reversing along a double-clothoid to the goal.
+      1. Use the sign of goal_x in reverse-travel coordinates to choose the
+         correction-point side: behind for positive goal_x, ahead otherwise.
+      2. Drive straight to the point on the initial vehicle longitudinal axis.
+      3. Reverse along a double-clothoid from that point to the goal.
 
-    The fallback is one continuous reverse manoeuvre; there is no gear change
-    or forced stop at the correction point.
+    A point behind the robot gives one continuous reverse manoeuvre. A point
+    ahead requires a straight forward segment, a verified stop, then reverse.
 
     The correction point distance is solved for each arcRatio so the final
     clothoid satisfies the vehicle's minimum turning radius. It is never
