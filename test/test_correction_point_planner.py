@@ -218,29 +218,28 @@ def test_correction_point_distance_is_solved_from_steering_limit():
     assert geometry["Rmin"] >= minimum_radius * 1.05 - 1e-6
 
 
-def test_short_invalid_distance_is_skipped_when_a_later_straight_point_is_valid():
+def test_correction_point_search_rejects_goal_too_close_to_place_point_behind_robot():
     params = base_params()
     minimum_radius = (
         params["wheelbase"] / math.tan(math.radians(params["delta_max_deg"]))
     )
-    distance = _minimum_straight_approach_distance(
-        params,
-        goal_x=1.50,
-        goal_y=0.50,
-        arc_ratio=1.0,
-        minimum_radius=minimum_radius,
-        max_distance=1.0,
-        step=0.10,
-        radius_margin=1.05,
-    )
-    geometry = calculate_double_clothoid_params(
-        (0.0, 0.0),
-        (1.50 - distance, 0.50),
-        0.0,
-        1.0,
-    )
-    assert distance >= 0.10
-    assert geometry["Rmin"] >= minimum_radius * 1.05 - 1e-6
+    try:
+        _minimum_straight_approach_distance(
+            params,
+            goal_x=0.05,
+            goal_y=0.10,
+            arc_ratio=1.0,
+            minimum_radius=minimum_radius,
+            max_distance=1.0,
+            step=0.10,
+            radius_margin=1.05,
+        )
+    except ValueError as exc:
+        assert "too close" in str(exc) or "goal_x must be positive" in str(exc)
+    else:
+        raise AssertionError(
+            "A correction point behind the robot must remain before the goal"
+        )
 
 
 def test_initial_yaw_rotates_path_and_rear_correction_axis():
