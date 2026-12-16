@@ -536,6 +536,177 @@ def build_correction_point_plan(
             raise ValueError("Arc-ratio range must be divisible by the search step")
         rectangles = obstacle_map["rectangles"]
 
+    # Stage 0: first try to park directly by reversing from the current pose
+    # to the requested endpoint. If any candidate respects the complete
+    # vehicle and obstacle constraints, prefer it over the approach-point
+    # fallback. This is the one-manoeuvre solution.
+    direct_feasible = []
+    direct_diagnostic_paths = []
+    direct_geometry_rejections = []
+    direct_rejected_collision = 0
+    direct_rejected_steering = 0
+    direct_rejected_rate = 0
+    direct_first_collision = None
+
+    delta_limit_deg = float(params["delta_max_deg"])
+    rate_limit_deg_s = float(params.get("max_steering_rate_deg_s", 45.0))
+    min_allowed_radius = float(params["wheelbase"]) / math.tan(
+        math.radians(delta_limit_deg)
+    )
+
+    for ratio in ratios:
+        direct_params = dict(params)
+        direct_params.update(
+            {
+                "x0": 0.0,
+                "y0": 0.0,
+                "xf": goal_x,
+                "yf": goal_y,
+                "theta0": 0.0,
+                "arcRatio": ratio,
+            }
+        )
+        try:
+            direct_plan = build_plan(
+                direct_params,
+                enforce_vehicle_limits=False,
+            )
+            direct_x, direct_y, direct_yaw = transform_plan_to_pose(
+                direct_plan, (px, py, yaw)
+            )
+        except (ValueError, FloatingPointError, OverflowError) as exc:
+            direct_geometry_rejections.append(
+                {"arc_ratio": float(ratio), "reason": str(exc)}
+            )
+            continue
+
+        direct_radius = float(direct_plan["Rmin"])
+        direct_max_delta = float(direct_plan["max_delta_deg"])
+        direct_rate = math.degrees(
+            float(np.max(np.abs(np.asarray(direct_plan["delta_ds"]))))
+            * speed
+        )
+        radius_violation = (
+            math.isfinite(direct_radius)
+            and direct_radius + 1e-9 < min_allowed_radius
+        )
+        angle_violation = direct_max_delta > delta_limit_deg + 1e-7
+        rate_violation = direct_rate > rate_limit_deg_s + 1e-7
+        steering_violation = radius_violation or angle_violation
+
+        collision = (
+            _first_collision(
+                np.asarray(direct_x, dtype=float),
+                np.asarray(direct_y, dtype=float),
+                np.asarray(direct_yaw, dtype=float),
+                rectangles,
+                vehicle_length,
+                vehicle_width,
+                rear_offset,
+                clearance,
+                sample_step,
+            )
+            if rectangles
+            else None
+        )
+
+        if collision is not None:
+            direct_rejected_collision += 1
+            if direct_first_collision is None:
+                direct_first_collision = collision
+        if steering_violation:
+            direct_rejected_steering += 1
+        if rate_violation:
+            direct_rejected_rate += 1
+
+        if collision is not None or steering_violation or rate_violation:
+            has_steering_error = steering_violation or rate_violation
+            if collision is not None and has_steering_error:
+                reason_code = "steering_and_collision"
+                reason = "direct path violates steering/rate limits and collides"
+            elif collision is not None:
+                reason_code = "collision"
+                reason = (
+                    f"direct path collision with {collision['obstacle']} near "
+                    f"({collision['x']:.2f}, {collision['y']:.2f}) m"
+                )
+            else:
+                reason_code = "steering_limit"
+                reason = (
+                    f"direct path Rmin={direct_radius:.3f} m "
+                    f"(required >= {min_allowed_radius:.3f} m), "
+                    f"peak steering={direct_max_delta:.2f} deg "
+                    f"(limit {delta_limit_deg:.2f} deg), "
+                    f"steering rate={direct_rate:.2f} deg/s "
+                    f"(limit {rate_limit_deg_s:.2f} deg/s)"
+                )
+            direct_diagnostic_paths.append(
+                {
+                    "arc_ratio": float(ratio),
+                    "mode": "direct",
+                    "x": np.asarray(direct_x, dtype=float).copy(),
+                    "y": np.asarray(direct_y, dtype=float).copy(),
+                    "reason_code": reason_code,
+                    "reason": reason,
+                    "r_min": direct_radius,
+                    "r_min_allowed": min_allowed_radius,
+                    "max_delta_deg": direct_max_delta,
+                    "delta_limit_deg": delta_limit_deg,
+                    "max_steering_rate_deg_s": direct_rate,
+                    "steering_rate_limit_deg_s": rate_limit_deg_s,
+                    "collision": collision,
+                }
+            )
+            continue
+
+        direct_feasible.append(
+            (
+                float(direct_plan["length"]),
+                float(ratio),
+                direct_plan,
+                direct_x,
+                direct_y,
+                direct_yaw,
+            )
+        )
+
+    if direct_feasible:
+        direct_feasible.sort(key=lambda item: (item[0], item[1]))
+        direct_length, direct_ratio, direct_plan, direct_x, direct_y, direct_yaw = (
+            direct_feasible[0]
+        )
+        direct_plan.update(
+            {
+                "planning_mode": "direct",
+                "maneuver_count": 1,
+                "first_segment_direction": "reverse",
+                "gear_change_s": None,
+                "approach_length": 0.0,
+                "correction_to_goal_length": direct_length,
+                "correction_point": None,
+                "goal_world": {
+                    "x": float(goal_world[0]),
+                    "y": float(goal_world[1]),
+                },
+                "arcRatio": float(direct_ratio),
+            }
+        )
+        direct_search = {
+            "planning_mode": "direct",
+            "candidates_tested": len(ratios),
+            "geometrically_invalid": len(direct_geometry_rejections),
+            "steering_limit_failures": direct_rejected_steering,
+            "steering_rate_failures": direct_rejected_rate,
+            "colliding": direct_rejected_collision,
+            "collision_free": len(direct_feasible),
+            "selected_arc_ratio": float(direct_ratio),
+            "selected_length_m": float(direct_length),
+        }
+        direct_plan["collision_search"] = direct_search
+        return direct_plan, direct_x, direct_y, direct_yaw, direct_search
+
+    # No feasible direct reverse trajectory exists. Continue with the
+    # goal-relative fixed approach point and try the two-stage manoeuvre.
     # If the fixed approach point lies behind the car, first drive forward.
     # Otherwise, approach it by reversing. The path tangent at the junction
     # remains equal to the reverse-travel direction in either case.
@@ -769,6 +940,7 @@ def build_correction_point_plan(
         combined = dict(second_plan)
         combined.update(
             {
+                "planning_mode": "fixed_approach",
                 "s": path_s,
                 "x": path_x,
                 "y": path_y,
@@ -844,10 +1016,24 @@ def build_correction_point_plan(
             f"renderable failed trajectories={len(diagnostic_paths)}"
             f"{detail}{geometry_detail}"
         )
+        # Preserve the failed direct-reverse candidates as well as the
+        # failed fixed-approach candidates, so RViz explains why neither
+        # the one-manoeuvre nor the fallback solution was accepted.
+        all_diagnostic_paths = (
+            direct_diagnostic_paths + diagnostic_paths
+        )
+        all_geometry_rejections = (
+            direct_geometry_rejections + geometry_rejections
+        )
+        message += (
+            f"; direct reverse rejected: steering={direct_rejected_steering}, "
+            f"rate={direct_rejected_rate}, collisions={direct_rejected_collision}, "
+            f"unconstructable={len(direct_geometry_rejections)}"
+        )
         raise CorrectionPointPlanningError(
             message,
-            diagnostic_paths=diagnostic_paths,
-            geometry_rejections=geometry_rejections,
+            diagnostic_paths=all_diagnostic_paths,
+            geometry_rejections=all_geometry_rejections,
             correction_point_world=correction_world,
             goal_world=goal_world,
         )
