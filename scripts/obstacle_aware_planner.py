@@ -399,21 +399,36 @@ def _minimum_straight_approach_distance(
         return float(geometry["Rmin"])
 
     first_distance = min(step, max_distance)
-    try:
-        if radius_at(first_distance) >= target_radius:
-            return float(first_distance)
-        radius_at_max = radius_at(max_distance)
-    except ValueError:
-        radius_at_max = 0.0
+    low = 0.0
+    high = None
 
-    if radius_at_max < target_radius:
+    # Short distances may be outside the double-clothoid endpoint-angle
+    # domain (|alpha| <= 45 deg). Skip those distances rather than concluding
+    # that the whole straight-line family is impossible.
+    sample_count = int(math.ceil(max_distance / step))
+    for sample_index in range(1, sample_count + 1):
+        distance = min(sample_index * step, max_distance)
+        try:
+            radius = radius_at(distance)
+        except ValueError:
+            low = distance
+            continue
+        if radius >= target_radius:
+            high = distance
+            break
+        low = distance
+
+    if high is None:
         raise ValueError(
-            f"Even with a {max_distance:.2f} m straight approach, "
-            f"the final clothoid cannot reach Rmin={target_radius:.3f} m"
+            f"No straight correction-point distance up to {max_distance:.2f} m "
+            f"produces a valid final clothoid with Rmin >= {target_radius:.3f} m"
         )
 
-    low = first_distance
-    high = max_distance
+    if high <= first_distance + 1e-12:
+        return float(high)
+
+    # Refine the first valid radius crossing. Invalid geometries are treated
+    # as too-short distances; the upper bound is always a known valid sample.
     for _ in range(36):
         middle = 0.5 * (low + high)
         try:
