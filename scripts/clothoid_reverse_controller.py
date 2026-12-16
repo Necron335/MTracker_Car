@@ -66,6 +66,9 @@ class ClothoidReverseController(Node):
             "arc_ratio_search_min": 0.10,
             "arc_ratio_search_max": 3.00,
             "arc_ratio_search_step": 0.05,
+            "approach_search_max_m": 2.00,
+            "approach_search_step_m": 0.10,
+            "correction_radius_margin": 1.05,
             "collision_sample_step_m": 0.01,
             "collision_clearance_m": 0.005,
             # Vehicle footprint relative to the rear-axle midpoint.
@@ -252,7 +255,7 @@ class ClothoidReverseController(Node):
             len(self.obstacle_map["rectangles"]) if self.obstacle_map else 0
         )
         self._status(
-            "Obstacle-aware fixed-approach clothoid controller ready. "
+            "Obstacle-aware straight-correction-point clothoid controller ready. "
             f"Obstacle rectangles={obstacle_count}; "
             f"automatic arcRatio search="
             f"{self.obstacle_map is not None} "
@@ -627,6 +630,9 @@ class ClothoidReverseController(Node):
             arc_ratio_max=float(self.params["arc_ratio_search_max"]),
             arc_ratio_step=float(self.params["arc_ratio_search_step"]),
             vehicle_length=float(self.params["vehicle_length_m"]),
+            approach_search_max_m=float(self.params["approach_search_max_m"]),
+            approach_search_step_m=float(self.params["approach_search_step_m"]),
+            correction_radius_margin=float(self.params["correction_radius_margin"]),
             vehicle_width=float(self.params["vehicle_width_m"]),
             rear_offset=float(self.params["vehicle_rear_offset_m"]),
             clearance=float(self.params["collision_clearance_m"]),
@@ -718,15 +724,16 @@ class ClothoidReverseController(Node):
             else:
                 approach = self.plan["correction_point"]
                 response.message = (
-                    "Direct reverse path was infeasible; fixed-approach "
-                    "fallback ready (no motion command sent): "
+                    "Direct reverse path was infeasible; straight "
+                    "correction-point fallback ready (no motion command sent): "
                     f"approach=({approach['world_x']:.3f}, "
                     f"{approach['world_y']:.3f}) m, "
-                    f"offset from goal=("
+                    f"offset from start=("
                     f"{approach['offset_from_goal_x']:.3f}, "
                     f"{approach['offset_from_goal_y']:.3f}) m, "
+                    f"first segment is straight forward, "
                     f"manoeuvres={self.plan['maneuver_count']}, "
-                    f"start-to-approach={self.plan['approach_length']:.2f} m, "
+                    f"start-to-correction={self.plan['approach_length']:.2f} m, "
                     f"approach-to-goal="
                     f"{self.plan['correction_to_goal_length']:.2f} m, "
                     f"arcRatio={self.plan['arcRatio']:.2f}, "
@@ -834,7 +841,7 @@ class ClothoidReverseController(Node):
                 selected_description = "Direct one-manoeuvre reverse plan"
                 approach_description = ""
             else:
-                selected_description = "Fixed-approach fallback plan"
+                selected_description = "Straight correction-point fallback plan"
                 approach = self.plan["correction_point"]
                 approach_description = (
                     f"approach={approach['world_x']:.3f},"
@@ -1050,7 +1057,7 @@ class ClothoidReverseController(Node):
             correction_label.color.g = 0.75
             correction_label.color.b = 0.10
             correction_label.color.a = 1.0
-            correction_label.text = "Approach point"
+            correction_label.text = "Correction point"
         marker_array.markers.append(correction_label)
 
         if self.diagnostic_visualization_dirty:
