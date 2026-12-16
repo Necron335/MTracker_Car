@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from clothoid_planner import compute_correction_point  # noqa: E402
 from obstacle_aware_planner import (  # noqa: E402
     CorrectionPointPlanningError,
+    _fixed_goal_relative_approach_offset,
     build_correction_point_plan,
 )
 
@@ -45,14 +46,16 @@ def test_correction_point_reproduces_paper_example():
     assert abs(result["residual"]) < 1e-6
 
 
-def test_single_manoeuvre_uses_goal_fixed_approach_point():
+def test_direct_reverse_is_preferred_when_one_manoeuvre_is_feasible():
     params = base_params()
     plan, path_x, path_y, path_yaw, search = build_correction_point_plan(
         params, None, (0.0, 0.0, 0.0)
     )
+    assert plan["planning_mode"] == "direct"
     assert plan["maneuver_count"] == 1
     assert plan["first_segment_direction"] == "reverse"
     assert plan["gear_change_s"] is None
+    assert plan["correction_point"] is None
     assert np.all(np.asarray(plan["v"]) <= 1e-9)
     assert search["collision_free"] == 1
     assert math.isclose(float(path_x[0]), 0.0, abs_tol=1e-8)
@@ -60,27 +63,18 @@ def test_single_manoeuvre_uses_goal_fixed_approach_point():
     assert math.isclose(float(path_x[-1]), -params["goal_x"], abs_tol=1e-4)
     assert math.isclose(float(path_y[-1]), -params["goal_y"], abs_tol=1e-4)
 
-    correction = plan["correction_point"]
-    assert math.isclose(
-        correction["offset_from_goal_x"],
-        -correction["approach_offset_x"],
-        abs_tol=1e-12,
-    )
-    assert math.isclose(
-        correction["offset_from_goal_y"],
-        -correction["approach_offset_y"],
-        abs_tol=1e-12,
-    )
-    assert correction["approach_offset_y"] < 0.0
 
-
-def test_two_manoeuvres_go_forward_to_fixed_approach_then_reverse():
+def test_fixed_approach_fallback_is_used_when_direct_path_is_not_feasible():
     params = base_params()
-    params["goal_x"] = 0.5
+    params["goal_x"] = 0.25
     params["goal_y"] = -0.2
+    # The direct endpoint needs a radius below the steering limit. A generous
+    # rate limit isolates the curvature constraint for this fallback test.
+    params["max_steering_rate_deg_s"] = 100.0
     plan, path_x, path_y, path_yaw, search = build_correction_point_plan(
         params, None, (0.0, 0.0, 0.0)
     )
+    assert plan["planning_mode"] == "fixed_approach"
     assert plan["maneuver_count"] == 2
     assert plan["first_segment_direction"] == "forward"
     assert plan["gear_change_s"] is not None
@@ -91,13 +85,14 @@ def test_two_manoeuvres_go_forward_to_fixed_approach_then_reverse():
     assert search["collision_free"] == 1
 
 
-def test_fixed_approach_and_clothoids_work_on_both_lateral_sides():
+def test_direct_clothoid_reaches_both_lateral_sides_when_feasible():
     for lateral_goal in (0.5, -0.5):
         params = base_params()
         params["goal_y"] = lateral_goal
         plan, path_x, path_y, _, _ = build_correction_point_plan(
             params, None, (0.0, 0.0, 0.0)
         )
+        assert plan["planning_mode"] == "direct"
         assert math.isclose(
             float(path_x[-1]), -params["goal_x"], abs_tol=1e-4
         )
@@ -107,12 +102,6 @@ def test_fixed_approach_and_clothoids_work_on_both_lateral_sides():
         assert plan["endpoint_error"] < 1e-4
         assert np.all(np.isfinite(path_x))
         assert np.all(np.isfinite(path_y))
-        # Fixed approach offset magnitude is independent of the start pose.
-        assert math.isclose(
-            abs(plan["correction_point"]["approach_offset_y"]),
-            0.225,
-            abs_tol=1e-9,
-        )
 
 
 def test_all_rejected_candidates_are_returned_for_rviz_diagnostics():
@@ -153,27 +142,17 @@ def test_all_rejected_candidates_are_returned_for_rviz_diagnostics():
         raise AssertionError("This test geometry should be rejected")
 
 
-def test_fixed_approach_offset_does_not_depend_on_start_pose():
+def test_fixed_approach_offset_depends_only_on_goal_and_vehicle_limits():
     params = base_params()
-    first, *_ = build_correction_point_plan(
-        params, None, (0.0, 0.0, 0.0)
+    first = _fixed_goal_relative_approach_offset(
+        params, lateral_offset=-0.225, anchor_arc_ratio=1.0
     )
-    second, *_ = build_correction_point_plan(
-        params, None, (3.0, -2.0, math.radians(70.0))
+    second = _fixed_goal_relative_approach_offset(
+        params, lateral_offset=-0.225, anchor_arc_ratio=1.0
     )
-    first_point = first["correction_point"]
-    second_point = second["correction_point"]
-
-    assert math.isclose(
-        first_point["approach_offset_x"],
-        second_point["approach_offset_x"],
-        abs_tol=1e-10,
-    )
-    assert math.isclose(
-        first_point["approach_offset_y"],
-        second_point["approach_offset_y"],
-        abs_tol=1e-10,
-    )
+    assert math.isclose(first[0], second[0], abs_tol=1e-12)
+    assert math.isclose(first[1], second[1], abs_tol=1e-12)
+    assert first[1] == -0.225
 
 
 def test_initial_yaw_rotates_entire_path_and_goal():
