@@ -63,9 +63,9 @@ class ClothoidReverseController(Node):
             "arcRatio": 1.0,
             # Obstacle map and automatic arc-ratio search.
             "obstacle_file": "",
-            "arc_ratio_search_min": 0.10,
+            "arc_ratio_search_min": 1.00,
             "arc_ratio_search_max": 3.00,
-            "arc_ratio_search_step": 0.05,
+            "arc_ratio_search_step": 0.25,
             "approach_search_max_m": 2.00,
             "approach_search_step_m": 0.10,
             "correction_radius_margin": 1.05,
@@ -731,7 +731,7 @@ class ClothoidReverseController(Node):
                     f"offset from start=("
                     f"{approach['offset_from_start_x_m']:.3f}, "
                     f"{approach['offset_from_start_y_m']:.3f}) m, "
-                    f"first segment is straight forward, "
+                    f"first segment is straight backward, "
                     f"manoeuvres={self.plan['maneuver_count']}, "
                     f"start-to-correction={self.plan['approach_length']:.2f} m, "
                     f"approach-to-goal="
