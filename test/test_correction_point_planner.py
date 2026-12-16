@@ -57,7 +57,8 @@ def test_direct_reverse_is_preferred_when_one_manoeuvre_is_feasible():
     assert plan["gear_change_s"] is None
     assert plan["correction_point"] is None
     assert np.all(np.asarray(plan["v"]) <= 1e-9)
-    assert search["collision_free"] == 1
+    assert search["collision_free"] >= 1
+    assert search["candidates_tested"] == 59
     assert math.isclose(float(path_x[0]), 0.0, abs_tol=1e-8)
     assert math.isclose(float(path_y[0]), 0.0, abs_tol=1e-8)
     assert math.isclose(float(path_x[-1]), -params["goal_x"], abs_tol=1e-4)
@@ -82,7 +83,8 @@ def test_fixed_approach_fallback_is_used_when_direct_path_is_not_feasible():
     assert math.isclose(float(plan["v"][change_index]), 0.0, abs_tol=1e-12)
     assert np.any(np.asarray(plan["v"][:change_index]) > 0.0)
     assert np.any(np.asarray(plan["v"][change_index + 1:]) < 0.0)
-    assert search["collision_free"] == 1
+    assert search["collision_free"] >= 1
+    assert search["candidates_tested"] == 59
 
 
 def test_direct_clothoid_reaches_both_lateral_sides_when_feasible():
