@@ -19,6 +19,7 @@ Odległość punktu korekcyjnego od startu jest obliczana osobno dla każdego `a
 | `constant_speed_mps` | Moduł prędkości jazdy [m/s]. |
 | `correction_clothoid_speed_mps` | Parametr zgodności ze starszymi komendami. W nowej metodzie punktu dojazdowego nie jest używany. |
 | `max_steering_rate_deg_s` | Maksymalna dopuszczalna szybkość zmiany kąta skrętu [°/s]. Planer odrzuca ścieżki, które przekraczają tę wartość; kontroler ogranicza również szybkość komendy. |
+| `gear_change_projection_backtrack_tolerance_m` | Dopuszczalny niewielki spadek numerycznej projekcji ścieżki zaraz po zmianie z jazdy do przodu na cofanie. Domyślnie 0.06 m; nie zmienia kontroli rzeczywistego kierunku ruchu. |
 | `approach_search_max_m` | Maksymalna odległość poszukiwania punktu korekcyjnego od startu, z przodu albo z tyłu zależnie od znaku `goal_x` [m]. Domyślnie 3.0 m. |
 | `approach_search_step_m` | Krok zwiększania odległości punktu korekcyjnego, gdy bliższy wariant koliduje z przeszkodą [m]. |
 | `correction_radius_margin` | Margines promienia względem minimum sprzętowego. Domyślne 1.05 oznacza 5% zapasu ponad minimalny promień. |
@@ -36,6 +37,8 @@ Dla każdego `arcRatio` odległość `d` jest wyznaczana numerycznie z warunku
 Przy rozstawie osi 0.190 m i limicie 14.9° minimalny promień wynosi około 0.714 m; domyślny margines 1.05 wymaga około 0.750 m. Jeśli krzywa koliduje z przeszkodą, odległość jest zwiększana o `approach_search_step_m`, aż do `approach_search_max_m` (domyślnie 3.0 m).
 
 Oba segmenty są sprawdzane łącznie pod kątem kolizji. Ograniczenia promienia i kąta obowiązują na klotoidzie; prosty dojazd ma zerową krzywiznę. Nie należy zwiększać mechanicznych limitów skrętu, aby wymusić plan.
+
+Przy zmianie z jazdy do przodu na cofanie ścieżka ma wspólny punkt, ale kierunek przejazdu zmienia się o 180° (geometryczny cusp). Po potwierdzonym zatrzymaniu kontroler ustawia projekcję na pierwszym segmencie klotoidy i nie przeszukuje już zakończonego odcinka dojazdowego. Drobne cofnięcie numerycznej projekcji do 0.06 m jest traktowane jako szum lokalizacji i nie cofa licznika postępu; większy błąd nadal zatrzymuje robota. Kontrola rzeczywistego kierunku ruchu, błędu poprzecznego, błędu orientacji, świeżości odometrii i diagnostyki napędu pozostaje aktywna.
 
 ## Wybór manewru
 
@@ -112,4 +115,3 @@ colcon test-result --test-result-base build/mtrackercar --verbose
 ```
 
 
-Zasada punktu korekcyjnego: wyłącznie na osi początkowej pozycji robota; odcinek start–punkt korekcyjny jest linią prostą do przodu. Punkt jest odsuwany tak, aby klotoida punkt–cel spełniała promień wynikający z limitu skrętu 14.9°.
