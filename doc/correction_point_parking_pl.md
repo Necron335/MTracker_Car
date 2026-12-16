@@ -1,9 +1,10 @@
 # Parkowanie z automatycznym punktem dojazdowym
 
-Planer działa priorytetowo w dwóch trybach. Najpierw sprawdza, czy da się wykonać całe parkowanie bezpośrednio, jednym manewrem cofania od aktualnej pozycji do celu. Jeżeli istnieje choć jeden kandydat spełniający ograniczenia pojazdu i niekolidujący z przeszkodami, wybierana jest najkrótsza taka trajektoria i punkt dojazdowy nie jest używany.
+Planer działa w dwóch etapach i zawsze preferuje prostszy manewr. Najpierw sprawdza bezpośrednie cofanie od aktualnej pozycji do celu dla całego zakresu `arcRatio`. Jeżeli znajdzie choć jedną trajektorię spełniającą ograniczenia skrętu, szybkości serwa i kolizji, wybiera najkrótszą trasę jednego manewru.
 
-Dopiero gdy wszystkie bezpośrednie warianty zostaną odrzucone, planer przechodzi do trybu awaryjnego z punktem dojazdowym stałym względem celu. Wtedy generuje klotoidę od punktu dojazdowego do celu, a następnie trasę od aktualnej pozycji do punktu dojazdowego. Oba odcinki są sprawdzane łącznie.
+Jeżeli wszystkie bezpośrednie trajektorie zostaną odrzucone, planer wyznacza punkt korekcyjny na osi podłużnej początkowej pozycji robota. Do tego punktu samochód dojeżdża **po linii prostej do przodu, bez klotoidy i bez zmiany kierunku**. Po zatrzymaniu rozpoczyna cofanie po podwójnej klotoidzie łączącej punkt korekcyjny z celem.
 
+Odległość punktu korekcyjnego od startu jest obliczana osobno dla każdego `arcRatio` tak, aby promień końcowej klotoidy był co najmniej równy minimalnemu promieniowi wynikającemu z maksymalnego kąta skrętu. Jeżeli dany wariant koliduje z przeszkodą albo przekracza limit szybkości skrętu, planer próbuje dalszego punktu na tej samej prostej.
 
 ## Parametry
 
@@ -15,22 +16,28 @@ Dopiero gdy wszystkie bezpośrednie warianty zostaną odrzucone, planer przechod
 | `constant_speed_mps` | Moduł prędkości jazdy [m/s]. |
 | `correction_clothoid_speed_mps` | Parametr zgodności ze starszymi komendami. W nowej metodzie punktu dojazdowego nie jest używany. |
 | `max_steering_rate_deg_s` | Maksymalna dopuszczalna szybkość zmiany kąta skrętu [°/s]. Planer odrzuca ścieżki, które przekraczają tę wartość; kontroler ogranicza również szybkość komendy. |
+| `approach_search_max_m` | Maksymalna odległość punktu korekcyjnego przed robotem wzdłuż jego początkowej osi podłużnej [m]. |
+| `approach_search_step_m` | Krok zwiększania odległości punktu korekcyjnego, gdy bliższy wariant koliduje z przeszkodą [m]. |
+| `correction_radius_margin` | Margines promienia względem minimum sprzętowego. Domyślne 1.05 oznacza 5% zapasu ponad minimalny promień. |
 | `arcRatio` | Stosunek długości łuku kołowego do długości klotoidy dla istniejącego generatora podwójnej klotoidy. |
 | `enable_motion` | Zezwolenie na sterowanie. Domyślnie ruch jest wyłączony. |
 
 Współrzędne celu są podawane w układzie odniesienia jazdy wstecznej, a nie bezpośrednio w globalnym układzie `odom`. Początkowa orientacja z odometrii obraca całą trajektorię do świata. Przyjęto, że końcowa orientacja nadwozia jest równoległa do początkowej.
 
-**Tryb z punktem dojazdowym:** gdy bezpośrednie parkowanie jednym manewrem jest niewykonalne, punkt jest kotwiczony w układzie związanym z celem, a nie obliczany z początkowej pozycji robota. Jego przesunięcie poprzeczne wynosi `vehicle_width_m + collision_clearance_m` po stronie wskazanej znakiem `goal_y`. Dla `goal_y=0` przyjmowany jest prosty wjazd bez przesunięcia poprzecznego. Odległość wzdłużna jest dobierana numerycznie tak, aby klotoida od punktu dojazdowego do celu miała promień o 10% większy od minimalnego promienia wynikającego z `delta_max_deg`. Ten offset jest obliczany przed analizą pozycji startowej, więc pozostaje stały względem punktu końcowego dla wszystkich startów.
+**Geometria wariantu z punktem korekcyjnym:** punkt leży dokładnie na osi początkowego nadwozia:
+`P_c = P_0 + d [cos(yaw_0), sin(yaw_0)]`.
+Pierwszy odcinek od `P_0` do `P_c` jest prostą o stałym yaw, z prędkością do przodu. W punkcie korekcyjnym kontroler wymaga zatrzymania, po czym rozpoczyna cofanie po podwójnej klotoidzie do celu. Nie ma krzywej na pierwszym odcinku.
 
-Po ustaleniu punktu dojazdowego planer generuje odrębną podwójną klotoidę od pozycji startowej do tego punktu. Jeżeli punkt dojazdowy leży przed pojazdem, pierwszy odcinek jest jazdą do przodu; kontroler zatrzymuje samochód w punkcie dojazdowym i dopiero potem rozpoczyna cofanie do celu.
+Dla każdego `arcRatio` odległość `d` jest wyznaczana numerycznie z warunku
+`Rmin >= (wheelbase / tan(delta_max_deg)) * correction_radius_margin`.
+Przy rozstawie osi 0.190 m i limicie 14.9° minimalny promień wynosi około 0.714 m; domyślny margines 1.05 wymaga około 0.750 m. Jeśli krzywa koliduje z przeszkodą, odległość jest zwiększana o `approach_search_step_m`, aż do `approach_search_max_m`.
 
-Każdy z dwóch odcinków jest sprawdzany względem minimalnego promienia, maksymalnego kąta skrętu i maksymalnej szybkości zmiany kąta. Nie należy zwiększać mechanicznych limitów skrętu, aby wymusić plan.
+Oba segmenty są sprawdzane łącznie pod kątem kolizji. Ograniczenia promienia i kąta obowiązują na klotoidzie; prosty dojazd ma zerową krzywiznę. Nie należy zwiększać mechanicznych limitów skrętu, aby wymusić plan.
 
 ## Wybór manewru
 
 1. **Bezpośredni jeden manewr:** robot cofa po jednej podwójnej klotoidzie od swojej aktualnej pozycji do celu. Ten wariant ma zawsze pierwszeństwo, jeżeli przechodzi kontrole promienia, kąta skrętu, szybkości serwa i kolizji.
-2. **Wariant z punktem dojazdowym:** używany wyłącznie wtedy, gdy żadna bezpośrednia trasa cofania nie jest wykonalna. Punkt dojazdowy jest stały względem celu. Robot jedzie do niego do przodu albo do tyłu, zależnie od położenia punktu; następnie cofa po klotoidzie do celu.
-3. Jeżeli dojazd do punktu dojazdowego wymaga jazdy do przodu, sterownik zatrzymuje samochód w tym punkcie i dopiero potem zmienia kierunek na wsteczny. Jeżeli oba odcinki są pokonywane wstecz, stanowią jeden ciągły manewr bez zmiany kierunku.
+2. **Wariant z punktem korekcyjnym:** używany tylko wtedy, gdy nie istnieje wykonalna bezpośrednia trasa. Punkt leży na osi startowego nadwozia. Robot dojeżdża do niego prosto do przodu, zatrzymuje się i cofa po klotoidzie do celu.
 
 Bezpośredni wariant jest sprawdzany przed wyznaczeniem punktu dojazdowego. Wariant zapasowy jest sprawdzany jako cała złożona trasa, z kontrolą kolizji i ograniczeń obu odcinków.
 
@@ -39,7 +46,7 @@ Punkt dojazdowy nie jest już wyznaczany z równań (22)–(26) artykułu. Zamia
 ## RViz i usługi
 
 - Zielona linia `/clothoid_reverse_controller/reference_path` przedstawia pełną trasę.
-- Pomarańczowa sfera i etykieta `Approach point` są widoczne wyłącznie w trybie zapasowym z punktem dojazdowym. Przy bezpośrednim parkowaniu marker punktu pośredniego nie jest publikowany.
+- Pomarańczowa sfera i etykieta `Correction point` są widoczne wyłącznie w trybie zapasowym. Przy bezpośrednim parkowaniu marker punktu pośredniego nie jest publikowany.
 - Zielona sfera oznacza punkt końcowy.
 - Obrysy przeszkód i aktualna pozycja samochodu pozostają widoczne.
 - Gdy żaden kandydat nie spełnia ograniczeń, RViz pokazuje wszystkie wygenerowane odrzucone trajektorie: czerwone oznaczają przekroczenie limitu skrętu, pomarańczowe kolizję, a fioletowe oba problemy. Tekst diagnostyczny pokazuje także liczbę kandydatów, których geometrii nie udało się w ogóle skonstruować.
@@ -76,7 +83,10 @@ ros2 launch mtrackercar clothoid_reverse.launch.py \
   goal_x:=1.75 goal_y:=-0.2 \
   constant_speed_mps:=0.05 \
   correction_clothoid_speed_mps:=0.05 \
-  max_steering_rate_deg_s:=45.0 \
+  max_steering_rate_deg_s:=15.8 \
+  approach_search_max_m:=2.0 \
+  approach_search_step_m:=0.1 \
+  correction_radius_margin:=1.05 \
   arcRatio:=1.0 enable_motion:=false rviz:=true
 ```
 
@@ -86,7 +96,7 @@ Przed uruchomieniem upewnij się, że rzeczywisty kierunek nadwozia zgadza się 
 
 ## Geometria i ograniczenia
 
-Punkt dojazdowy jest wyznaczany względem punktu końcowego, a jego odległość wzdłużna jest dobierana z warunku minimalnego promienia skrętu. Położenie początkowe robota nie wpływa na offset punktu dojazdowego względem celu. Parametr `correction_clothoid_speed_mps` pozostał w launch dla zgodności ze starszymi komendami, ale nie służy już do wyznaczania punktu dojazdowego.
+Punkt korekcyjny jest wyznaczany wzdłuż osi podłużnej początkowego nadwozia. Jego odległość jest dobierana z warunku minimalnego promienia skrętu i zwiększana, gdy bliższe położenie koliduje z przeszkodą. Parametr `correction_clothoid_speed_mps` pozostał w launch dla zgodności ze starszymi komendami, ale nie jest używany przez tę metodę.
 
 Oba odcinki są generowane przez istniejący symetryczny generator podwójnej klotoidy `build_plan()`. Nie jest to jeszcze dosłowna implementacja konstrukcji kątów i długości z równań (27)–(28) artykułu. Każdy z odcinków musi spełniać ograniczenie kąta punktu końcowego ±45°, minimalnego promienia wynikającego z `delta_max_deg` oraz limitu szybkości zmiany kąta skrętu. Niespełnione warianty trafiają do diagnostyki RViz, ale nigdy do aktywnego planu. Optymalizacja MOPSO prędkości z artykułu nie jest w tej zmianie implementowana.
 
