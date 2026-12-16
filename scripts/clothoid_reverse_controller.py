@@ -162,6 +162,17 @@ class ClothoidReverseController(Node):
         if float(self.params["steering_speed_softening_mps"]) <= 0.0:
             raise ValueError("steering_speed_softening_mps must be positive")
 
+        projection_tolerance = float(
+            self.params["gear_change_projection_backtrack_tolerance_m"]
+        )
+        if (
+            not math.isfinite(projection_tolerance)
+            or not 0.0 <= projection_tolerance <= 0.15
+        ):
+            raise ValueError(
+                "gear_change_projection_backtrack_tolerance_m must be in [0, 0.15]"
+            )
+
         if (
             not math.isfinite(self.servo_positive_full_scale)
             or not math.isfinite(self.servo_negative_full_scale)
@@ -184,7 +195,6 @@ class ClothoidReverseController(Node):
         self.gear_change_done = False
         self.gear_change_started_at = 0.0
         self.gear_change_stable_since = None
-        self.gear_change_done_at = 0.0
         self.correction_point_world = None
         self.diagnostic_goal_world = None
         self.diagnostic_paths = []
@@ -883,7 +893,6 @@ class ClothoidReverseController(Node):
             self.last_progress_at = self.run_started_at
             self.gear_change_done = False
             self.gear_change_stable_since = None
-            self.gear_change_done_at = 0.0
             self.phase = "running"
 
             response.success = True
@@ -1364,8 +1373,6 @@ class ClothoidReverseController(Node):
                     self.gear_change_stable_since = now
                 elif now - self.gear_change_stable_since >= 0.25:
                     self.gear_change_done = True
-                    self.gear_change_done_at = now
-
                     # Re-anchor projection at the first segment of the
                     # reverse clothoid. The forward approach and reverse
                     # return meet at a cusp, so searching behind this index
