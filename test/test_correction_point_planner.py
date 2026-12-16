@@ -164,7 +164,7 @@ def test_negative_goal_x_places_correction_point_ahead_then_changes_to_reverse()
             params,
             None,
             (0.0, 0.0, 0.0),
-            approach_search_max_m=2.0,
+            approach_search_max_m=3.0,
             approach_search_step_m=0.1,
         )
 
