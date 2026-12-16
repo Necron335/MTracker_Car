@@ -107,3 +107,6 @@ Oba odcinki są generowane przez istniejący symetryczny generator podwójnej kl
 colcon test --packages-select mtrackercar
 colcon test-result --test-result-base build/mtrackercar --verbose
 ```
+
+
+Zasada punktu korekcyjnego: wyłącznie na osi początkowej pozycji robota; odcinek start–punkt korekcyjny jest linią prostą do przodu. Punkt jest odsuwany tak, aby klotoida punkt–cel spełniała promień wynikający z limitu skrętu 14.9°.
