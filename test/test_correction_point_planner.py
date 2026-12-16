@@ -4,6 +4,7 @@
 import math
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -61,51 +62,78 @@ def test_direct_reverse_is_preferred_when_one_manoeuvre_is_feasible():
     assert plan["correction_point"] is None
     assert np.all(np.asarray(plan["v"]) <= 1e-9)
     assert search["collision_free"] >= 1
-    assert search["candidates_tested"] == 59
+    assert search["candidates_tested"] == 9
     assert math.isclose(float(path_x[0]), 0.0, abs_tol=1e-8)
     assert math.isclose(float(path_y[0]), 0.0, abs_tol=1e-8)
     assert math.isclose(float(path_x[-1]), -params["goal_x"], abs_tol=1e-4)
     assert math.isclose(float(path_y[-1]), -params["goal_y"], abs_tol=1e-4)
 
 
-def test_fallback_uses_a_straight_start_axis_approach():
+def test_fallback_uses_a_straight_reverse_approach_to_a_point_behind_robot():
     params = base_params()
-    params["goal_x"] = 0.25
-    params["goal_y"] = -0.2
+    params["goal_x"] = 10.75
+    params["goal_y"] = -0.5
     params["max_steering_rate_deg_s"] = 100.0
-    plan, path_x, path_y, path_yaw, search = build_correction_point_plan(
-        params, None, (0.0, 0.0, 0.0)
-    )
-    assert plan["planning_mode"] == "straight_approach"
-    assert plan["maneuver_count"] == 2
-    assert plan["first_segment_direction"] == "forward"
-    assert plan["gear_change_s"] is not None
-    change_index = int(np.argmin(np.abs(plan["s"] - plan["gear_change_s"])))
 
+    # Force the direct candidates to fail so this test isolates fallback
+    # geometry. The real generator is still used for the fallback curves.
+    from obstacle_aware_planner import build_plan as real_build_plan
+
+    def reject_direct_candidates(candidate_params, enforce_vehicle_limits=True):
+        is_direct = (
+            math.isclose(float(candidate_params["xf"]), params["goal_x"])
+            and math.isclose(float(candidate_params["yf"]), params["goal_y"])
+        )
+        if is_direct:
+            raise ValueError("forced direct-candidate rejection for test")
+        return real_build_plan(
+            candidate_params,
+            enforce_vehicle_limits=enforce_vehicle_limits,
+        )
+
+    with patch(
+        "obstacle_aware_planner.build_plan",
+        side_effect=reject_direct_candidates,
+    ):
+        plan, path_x, path_y, path_yaw, search = build_correction_point_plan(
+            params, None, (0.0, 0.0, 0.0)
+        )
+
+    assert plan["planning_mode"] == "straight_approach"
+    assert plan["maneuver_count"] == 1
+    assert plan["first_segment_direction"] == "reverse"
+    assert plan["gear_change_s"] is None
     correction = plan["correction_point"]
-    assert correction["world_x"] > 0.0
+    assert correction["world_x"] < 0.0
     assert math.isclose(correction["world_y"], 0.0, abs_tol=1e-9)
+    assert correction["offset_from_start_x_m"] < 0.0
     assert math.isclose(
         correction["offset_from_start_y_m"], 0.0, abs_tol=1e-12
     )
+    correction_index = int(
+        np.argmin(
+            np.hypot(
+                path_x - correction["world_x"],
+                path_y - correction["world_y"],
+            )
+        )
+    )
+    assert correction_index > 0
     assert math.isclose(
-        float(path_x[change_index]),
+        float(path_x[correction_index]),
         correction["world_x"],
         abs_tol=1e-4,
     )
-    assert math.isclose(float(path_y[change_index]), 0.0, abs_tol=1e-4)
-    assert np.allclose(path_y[:change_index + 1], 0.0, atol=1e-8)
-    assert np.allclose(path_yaw[:change_index + 1], 0.0, atol=1e-8)
-
-    assert math.isclose(float(plan["v"][change_index]), 0.0, abs_tol=1e-12)
-    assert np.any(np.asarray(plan["v"][:change_index]) > 0.0)
-    assert np.any(np.asarray(plan["v"][change_index + 1:]) < 0.0)
+    assert math.isclose(float(path_y[correction_index]), 0.0, abs_tol=1e-4)
+    assert np.allclose(path_y[:correction_index + 1], 0.0, atol=1e-8)
+    assert np.allclose(path_yaw[:correction_index + 1], 0.0, atol=1e-8)
+    assert np.all(np.asarray(plan["v"]) < 0.0)
     required_radius = (
         params["wheelbase"] / math.tan(math.radians(params["delta_max_deg"]))
     )
     assert plan["r_min_second"] >= required_radius * 1.05 - 1e-4
     assert search["fallback_collision_free"] >= 1
-    assert search["direct_candidates_tested"] == 59
+    assert search["direct_candidates_tested"] == 9
 
 
 def test_direct_clothoid_reaches_both_lateral_sides_when_feasible():
@@ -143,9 +171,9 @@ def test_all_rejected_candidates_are_returned_for_rviz_diagnostics():
             params,
             empty_obstacles,
             (0.0, 0.0, math.pi),
-            arc_ratio_min=0.10,
+            arc_ratio_min=1.00,
             arc_ratio_max=3.00,
-            arc_ratio_step=0.05,
+            arc_ratio_step=0.25,
         )
     except CorrectionPointPlanningError as exc:
         assert len(exc.diagnostic_paths) > 0
@@ -172,8 +200,8 @@ def test_correction_point_distance_is_solved_from_steering_limit():
     )
     distance = _minimum_straight_approach_distance(
         params,
-        goal_x=0.25,
-        goal_y=-0.2,
+        goal_x=10.75,
+        goal_y=-0.5,
         arc_ratio=1.0,
         minimum_radius=minimum_radius,
         max_distance=2.0,
@@ -182,7 +210,7 @@ def test_correction_point_distance_is_solved_from_steering_limit():
     )
     geometry = calculate_double_clothoid_params(
         (0.0, 0.0),
-        (0.25 + distance, -0.2),
+        (10.75 - distance, -0.5),
         0.0,
         1.0,
     )
@@ -197,17 +225,17 @@ def test_short_invalid_distance_is_skipped_when_a_later_straight_point_is_valid(
     )
     distance = _minimum_straight_approach_distance(
         params,
-        goal_x=0.10,
+        goal_x=1.50,
         goal_y=0.50,
         arc_ratio=1.0,
         minimum_radius=minimum_radius,
-        max_distance=2.0,
+        max_distance=1.0,
         step=0.10,
         radius_margin=1.05,
     )
     geometry = calculate_double_clothoid_params(
         (0.0, 0.0),
-        (0.10 + distance, 0.50),
+        (1.50 - distance, 0.50),
         0.0,
         1.0,
     )
