@@ -235,6 +235,9 @@ class ClothoidReverseController(Node):
         self.diagnostic_marker_pub = self.create_publisher(
             MarkerArray, "~/diagnostic_trajectories", marker_qos
         )
+        # Remove any latched/stale rejected curves as soon as this controller
+        # instance starts. Diagnostics are only shown after a preview fails.
+        self._clear_diagnostic_trajectories()
         self._publish_visualization()
         self.odom_sub = self.create_subscription(
             Odometry, self.odom_topic, self._on_odometry, 20
@@ -705,11 +708,16 @@ class ClothoidReverseController(Node):
             self.diagnostic_goal_world = None
             self.diagnostic_paths = []
             self.diagnostic_geometry_rejections = []
-            self.diagnostic_visualization_dirty = True
+            self.diagnostic_visualization_dirty = False
+            self._clear_diagnostic_trajectories()
             self._publish_empty_reference_path()
             self._publish_visualization()
 
             search_info = self._select_collision_free_plan()
+            # Even if the direct search rejected several candidates before
+            # finding a valid direct/fallback plan, do not display those
+            # rejected paths when a safe plan exists.
+            self._clear_diagnostic_trajectories()
             response.success = True
             if self.plan.get("planning_mode") == "direct":
                 response.message = (
@@ -904,6 +912,23 @@ class ClothoidReverseController(Node):
             path.poses.append(pose)
 
         self.path_pub.publish(path)
+
+    def _clear_diagnostic_trajectories(self) -> None:
+        """Remove every rejected-candidate marker from the RViz diagnostic display.
+
+        This topic is separate from the valid reference path. DELETEALL makes
+        cleanup robust across previews and controller restarts, where the
+        previous marker count is no longer available.
+        """
+        marker = Marker()
+        marker.header.frame_id = self.odom_frame or "odom"
+        marker.header.stamp = self.get_clock().now().to_msg()
+        marker.action = Marker.DELETEALL
+        array = MarkerArray()
+        array.markers.append(marker)
+        self.diagnostic_marker_pub.publish(array)
+        self.diagnostic_path_marker_count = 0
+        self.diagnostic_visualization_dirty = False
 
     def _publish_visualization(self) -> None:
         """Publish the wall/recess, rear-axle-referenced vehicle and goal markers."""
