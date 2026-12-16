@@ -133,7 +133,7 @@ def test_all_rejected_candidates_are_returned_for_rviz_diagnostics():
         {
             "goal_x": 1.75,
             "goal_y": -0.2,
-            "max_steering_rate_deg_s": 0.1,
+            "max_steering_rate_deg_s": 1e-6,
         }
     )
     empty_obstacles = {"frame_id": "odom", "rectangles": []}
@@ -187,6 +187,31 @@ def test_correction_point_distance_is_solved_from_steering_limit():
         1.0,
     )
     assert distance >= 0.1
+    assert geometry["Rmin"] >= minimum_radius * 1.05 - 1e-6
+
+
+def test_short_invalid_distance_is_skipped_when_a_later_straight_point_is_valid():
+    params = base_params()
+    minimum_radius = (
+        params["wheelbase"] / math.tan(math.radians(params["delta_max_deg"]))
+    )
+    distance = _minimum_straight_approach_distance(
+        params,
+        goal_x=0.10,
+        goal_y=0.50,
+        arc_ratio=1.0,
+        minimum_radius=minimum_radius,
+        max_distance=2.0,
+        step=0.10,
+        radius_margin=1.05,
+    )
+    geometry = calculate_double_clothoid_params(
+        (0.0, 0.0),
+        (0.10 + distance, 0.50),
+        0.0,
+        1.0,
+    )
+    assert distance >= 0.10
     assert geometry["Rmin"] >= minimum_radius * 1.05 - 1e-6
 
 
