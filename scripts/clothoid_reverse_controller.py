@@ -97,6 +97,11 @@ class ClothoidReverseController(Node):
             "max_odom_step_m": 0.05,
             "max_cross_track_error_m": 0.15,
             "max_heading_error_deg": 35.0,
+            # The path has a geometric cusp when the vehicle changes from a
+            # forward straight approach to reverse clothoid tracking. Ignore
+            # small projection jitter at that cusp, but keep physical-motion
+            # direction, cross-track and heading checks active.
+            "gear_change_projection_backtrack_tolerance_m": 0.06,
             # Stanley-style path-tracking feedback. cross_track_gain has units 1/s.
             "cross_track_gain": 0.20,
             "heading_gain": 0.80,
@@ -179,6 +184,7 @@ class ClothoidReverseController(Node):
         self.gear_change_done = False
         self.gear_change_started_at = 0.0
         self.gear_change_stable_since = None
+        self.gear_change_done_at = 0.0
         self.correction_point_world = None
         self.diagnostic_goal_world = None
         self.diagnostic_paths = []
@@ -489,6 +495,15 @@ class ClothoidReverseController(Node):
         if self.total_odom_distance > self.path_length + 0.20:
             raise ValueError("Odometry travel exceeded planned path length")
 
+        # Before the correction point, the path is searched in both local
+        # directions. After the gear change, the polyline contains a cusp:
+        # the forward approach and reverse clothoid share the same position
+        # but travel in opposite directions. Lock projection to the reverse
+        # branch so nearest-point tie-breaking cannot jump back onto the
+        # already completed forward segment.
+        reverse_leg_active = (
+            self.gear_change_pending and self.gear_change_done
+        )
         projected_s, cross_track, segment = project_pose_to_path(
             x,
             y,
@@ -496,7 +511,7 @@ class ClothoidReverseController(Node):
             self.path_y_world,
             self.s,
             self.segment_index,
-            search_back=4,
+            search_back=0 if reverse_leg_active else 4,
             search_ahead=80,
         )
 
@@ -514,10 +529,28 @@ class ClothoidReverseController(Node):
             raise ValueError(
                 f"Cross-track error {cross_track:.3f} m exceeds the configured limit"
             )
-        if projected_s < self.current_s - 0.025:
-            raise ValueError("Path projection moved opposite to the planned reverse direction")
+        backtrack = self.current_s - projected_s
+        backtrack_tolerance = (
+            float(self.params["gear_change_projection_backtrack_tolerance_m"])
+            if reverse_leg_active
+            else 0.025
+        )
+        if backtrack > backtrack_tolerance:
+            raise ValueError(
+                "Path projection moved backward by "
+                f"{backtrack:.3f} m (allowed numerical tolerance "
+                f"{backtrack_tolerance:.3f} m)"
+            )
         if projected_s - self.current_s > 0.20:
             raise ValueError("Path progress jumped unexpectedly")
+
+        # A small backward projection is localization/polyline noise, not
+        # actual reverse motion. Keep progress monotonic; the independent
+        # signed-odometry check above still stops real motion in the wrong
+        # direction.
+        if backtrack > 0.0:
+            projected_s = self.current_s
+            segment = max(segment, self.segment_index)
 
         if projected_s > self.current_s + 0.002:
             self.current_s = projected_s
@@ -672,6 +705,7 @@ class ClothoidReverseController(Node):
         self.gear_change_done = False
         self.gear_change_started_at = 0.0
         self.gear_change_stable_since = None
+        self.gear_change_done_at = 0.0
         correction = selected_plan.get("correction_point", {})
         self.correction_point_world = (
             (float(correction["world_x"]), float(correction["world_y"]))
@@ -849,6 +883,7 @@ class ClothoidReverseController(Node):
             self.last_progress_at = self.run_started_at
             self.gear_change_done = False
             self.gear_change_stable_since = None
+            self.gear_change_done_at = 0.0
             self.phase = "running"
 
             response.success = True
@@ -1329,11 +1364,35 @@ class ClothoidReverseController(Node):
                     self.gear_change_stable_since = now
                 elif now - self.gear_change_stable_since >= 0.25:
                     self.gear_change_done = True
+                    self.gear_change_done_at = now
+
+                    # Re-anchor projection at the first segment of the
+                    # reverse clothoid. The forward approach and reverse
+                    # return meet at a cusp, so searching behind this index
+                    # can incorrectly select the completed forward branch.
+                    if self.gear_change_s is not None:
+                        junction_segment = int(
+                            np.searchsorted(
+                                self.s,
+                                float(self.gear_change_s),
+                                side="right",
+                            )
+                        ) - 1
+                        self.segment_index = max(
+                            0,
+                            min(junction_segment, len(self.s) - 2),
+                        )
+                        self.current_s = max(
+                            self.current_s,
+                            float(self.gear_change_s),
+                        )
+                    self.previous_pose = self.pose
                     self.phase = "running"
                     self.last_progress_at = now
                     self.last_control_update = now
                     self._status(
-                        "Vehicle stopped at correction point; starting reverse double-clothoid"
+                        "Vehicle stopped at correction point; reverse projection "
+                        "locked to the clothoid branch"
                     )
             else:
                 self.gear_change_stable_since = None
