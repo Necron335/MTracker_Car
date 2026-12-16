@@ -825,6 +825,21 @@ def build_correction_point_plan(
                     second_plan,
                     (correction_world[0], correction_world[1], yaw),
                 )
+                # The odometry yaw may be represented as -pi while the
+                # generated reverse template starts at +pi (or vice versa).
+                # These are the same physical heading, but concatenating the
+                # raw values would create a false 2*pi jump and make the
+                # controller interpolate a bogus heading at the correction
+                # point. Shift the entire reverse-leg angle sequence by an
+                # integer number of turns so its first sample matches the
+                # exact unwrapped heading used by the straight approach.
+                yaw_turns = round(
+                    (float(yaw) - float(second_yaw[0])) / (2.0 * math.pi)
+                )
+                second_yaw = (
+                    np.asarray(second_yaw, dtype=float)
+                    + yaw_turns * 2.0 * math.pi
+                )
             except (ValueError, FloatingPointError, OverflowError) as exc:
                 fallback_geometry_rejections.append(
                     {
