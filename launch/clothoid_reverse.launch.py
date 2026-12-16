@@ -62,6 +62,10 @@ def generate_launch_description():
         DeclareLaunchArgument("approach_search_max_m", default_value="3.00"),
         DeclareLaunchArgument("approach_search_step_m", default_value="0.10"),
         DeclareLaunchArgument("correction_radius_margin", default_value="1.05"),
+        DeclareLaunchArgument(
+            "gear_change_projection_backtrack_tolerance_m",
+            default_value="0.06",
+        ),
         DeclareLaunchArgument("collision_clearance_m", default_value="0.005"),
         DeclareLaunchArgument("enable_motion", default_value="false"),
         DeclareLaunchArgument("constant_speed_mps", default_value="0.05"),
@@ -163,6 +167,9 @@ def generate_launch_description():
                 "approach_search_max_m": _float_argument("approach_search_max_m"),
                 "approach_search_step_m": _float_argument("approach_search_step_m"),
                 "correction_radius_margin": _float_argument("correction_radius_margin"),
+                "gear_change_projection_backtrack_tolerance_m": _float_argument(
+                    "gear_change_projection_backtrack_tolerance_m"
+                ),
                 "collision_clearance_m": _float_argument("collision_clearance_m"),
                 "vehicle_length_m": 0.29,
                 "vehicle_width_m": 0.22,
