@@ -43,7 +43,7 @@ def test_projection_can_be_locked_to_reverse_branch_at_gear_change_cusp():
     path_x = np.array([0.0, 0.5, 1.0, 0.9, 0.8], dtype=float)
     path_y = np.array([0.0, 0.0, 0.0, 0.02, 0.04], dtype=float)
     path_s = np.array([0.0, 0.5, 1.0, 1.1, 1.2], dtype=float)
-    pose_x, pose_y = 0.9, 0.02
+    pose_x, pose_y = 1.0, 0.0
 
     _, _, unrestricted_segment = project_pose_to_path(
         pose_x,
@@ -66,9 +66,12 @@ def test_projection_can_be_locked_to_reverse_branch_at_gear_change_cusp():
         search_ahead=2,
     )
 
-    assert unrestricted_segment == 2 or unrestricted_segment == 3
-    assert reverse_segment >= 2
-    assert projected_s >= path_s[2]
+    # At the shared cusp, the unrestricted nearest-point search selects the
+    # earlier forward segment on an exact tie. Gear-aware search starts at
+    # segment 2 and therefore stays on the reverse clothoid leg.
+    assert unrestricted_segment == 1
+    assert reverse_segment == 2
+    assert math.isclose(projected_s, path_s[2], abs_tol=1e-12)
 
 
 def test_correction_point_reproduces_paper_example():
