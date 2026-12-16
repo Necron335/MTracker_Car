@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from clothoid_planner import (  # noqa: E402
     calculate_double_clothoid_params,
     compute_correction_point,
+    project_pose_to_path,
 )
 from obstacle_aware_planner import (  # noqa: E402
     CorrectionPointPlanningError,
@@ -33,6 +34,41 @@ def base_params():
         "max_steering_rate_deg_s": 15.8,
         "arcRatio": 1.0,
     }
+
+
+def test_projection_can_be_locked_to_reverse_branch_at_gear_change_cusp():
+    # Forward approach runs from x=0 to x=1.0; the reverse path then returns
+    # from the same cusp toward lower x. At the cusp a nearest-point search
+    # across both legs can tie and select the already completed forward leg.
+    path_x = np.array([0.0, 0.5, 1.0, 0.9, 0.8], dtype=float)
+    path_y = np.array([0.0, 0.0, 0.0, 0.02, 0.04], dtype=float)
+    path_s = np.array([0.0, 0.5, 1.0, 1.1, 1.2], dtype=float)
+    pose_x, pose_y = 0.9, 0.02
+
+    _, _, unrestricted_segment = project_pose_to_path(
+        pose_x,
+        pose_y,
+        path_x,
+        path_y,
+        path_s,
+        last_segment=2,
+        search_back=2,
+        search_ahead=2,
+    )
+    projected_s, _, reverse_segment = project_pose_to_path(
+        pose_x,
+        pose_y,
+        path_x,
+        path_y,
+        path_s,
+        last_segment=2,
+        search_back=0,
+        search_ahead=2,
+    )
+
+    assert unrestricted_segment == 2 or unrestricted_segment == 3
+    assert reverse_segment >= 2
+    assert projected_s >= path_s[2]
 
 
 def test_correction_point_reproduces_paper_example():
