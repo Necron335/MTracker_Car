@@ -66,7 +66,7 @@ class ClothoidReverseController(Node):
             "arc_ratio_search_min": 1.00,
             "arc_ratio_search_max": 3.00,
             "arc_ratio_search_step": 0.25,
-            "approach_search_max_m": 2.00,
+            "approach_search_max_m": 3.00,
             "approach_search_step_m": 0.10,
             "correction_radius_margin": 1.05,
             "collision_sample_step_m": 0.01,
