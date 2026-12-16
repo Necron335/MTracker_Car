@@ -56,9 +56,9 @@ def generate_launch_description():
                 "vehicle must physically have this heading"
             ),
         ),
-        DeclareLaunchArgument("arc_ratio_search_min", default_value="0.10"),
+        DeclareLaunchArgument("arc_ratio_search_min", default_value="1.00"),
         DeclareLaunchArgument("arc_ratio_search_max", default_value="3.00"),
-        DeclareLaunchArgument("arc_ratio_search_step", default_value="0.05"),
+        DeclareLaunchArgument("arc_ratio_search_step", default_value="0.25"),
         DeclareLaunchArgument("approach_search_max_m", default_value="2.00"),
         DeclareLaunchArgument("approach_search_step_m", default_value="0.10"),
         DeclareLaunchArgument("correction_radius_margin", default_value="1.05"),
