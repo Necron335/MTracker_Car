@@ -358,7 +358,7 @@ def search_collision_free_plan(
     length, ratio, plan, path_x, path_y, path_yaw = feasible[0]
     plan["arcRatio"] = float(ratio)
     plan["collision_search"] = {
-        "candidates_tested": len(ratios),
+        "candidates_tested": int(candidates_tested),
         "geometrically_invalid": rejected_geometry,
         "colliding": rejected_collision,
         "collision_free": len(feasible),
@@ -845,6 +845,7 @@ def build_paper_correction_point_plan(
     rejected_steering = 0
     first_collision = None
     candidates_tested = 0
+    solved_keys = set()
     for ratio in ratios:
         # Keep the ratio search fast and deterministic.  Different seeds help
         # the shooting solver converge to distinct valid branches.
@@ -872,14 +873,16 @@ def build_paper_correction_point_plan(
                 ) = solution
                 candidates_tested += 1
 
-                # Deduplicate converged shooting solutions.
-                if any(
-                    abs(signed_approach - item[0]) < 0.005
-                    and abs(base_arc - item[1]) < 0.005
-                    and turn_sign == item[2]
-                    for item in feasible
-                ):
+                # Deduplicate converged shooting solutions from the
+                # different arc-ratio initial guesses.
+                solution_key = (
+                    round(signed_approach, 3),
+                    round(base_arc, 3),
+                    int(turn_sign),
+                )
+                if solution_key in solved_keys:
                     continue
+                solved_keys.add(solution_key)
 
                 curve_x, curve_y, curve_theta, curve_kappa, curve_s = curve
                 correction_local = (
@@ -1100,8 +1103,10 @@ def build_paper_correction_point_plan(
                     len(path_s), -curve_speed, dtype=float
                 )
                 if forward_approach:
-                    speed_profile[:len(straight_s)] = curve_speed
+                    speed_profile[:len(straight_s)] = speed
                     speed_profile[len(straight_s) - 1] = 0.0
+                else:
+                    speed_profile[:len(straight_s)] = -speed
                 plan = {
                     "planning_mode": "paper_correction",
                     "s": path_s,
@@ -1125,6 +1130,7 @@ def build_paper_correction_point_plan(
                     "max_delta_deg": float(max_delta_deg),
                     "max_steering_rate_deg_s": float(rate_deg_s),
                     "constant_speed_mps": float(curve_speed),
+                    "approach_speed_mps": float(speed),
                     "arcRatio": float(ratio),
                     "parking_yaw_deg": float(parking_yaw_deg),
                     "initial_yaw_error_deg": float(initial_yaw_error_deg),
