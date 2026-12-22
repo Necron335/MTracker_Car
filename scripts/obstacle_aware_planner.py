@@ -358,7 +358,7 @@ def search_collision_free_plan(
     length, ratio, plan, path_x, path_y, path_yaw = feasible[0]
     plan["arcRatio"] = float(ratio)
     plan["collision_search"] = {
-        "candidates_tested": int(candidates_tested),
+        "candidates_tested": len(ratios),
         "geometrically_invalid": rejected_geometry,
         "colliding": rejected_collision,
         "collision_free": len(feasible),
@@ -1209,7 +1209,7 @@ def build_paper_correction_point_plan(
     _, selected_ratio, selected_plan, path_x, path_y, path_yaw = feasible[0]
     search_info = {
         "planning_mode": "paper_correction",
-        "candidates_tested": len(ratios),
+        "candidates_tested": int(candidates_tested),
         "collision_free": len(feasible),
         "selected_arc_ratio": float(selected_ratio),
         "selected_length_m": float(selected_plan["length"]),
