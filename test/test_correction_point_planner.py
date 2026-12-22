@@ -19,6 +19,7 @@ from obstacle_aware_planner import (  # noqa: E402
     CorrectionPointPlanningError,
     _minimum_straight_approach_distance,
     build_correction_point_plan,
+    build_paper_correction_point_plan,
 )
 
 
@@ -72,6 +73,120 @@ def test_projection_can_be_locked_to_reverse_branch_at_gear_change_cusp():
     assert unrestricted_segment == 1
     assert reverse_segment == 2
     assert math.isclose(projected_s, path_s[2], abs_tol=1e-12)
+
+
+def paper_params():
+    params = base_params()
+    params.update(
+        {
+            "goal_x": -0.65,
+            "goal_y": 0.6,
+            "constant_speed_mps": 0.05,
+            "correction_clothoid_speed_mps": 0.05,
+            "max_steering_rate_deg_s": 15.8,
+        }
+    )
+    return params
+
+
+def test_paper_planner_keeps_goal_fixed_when_initial_yaw_changes():
+    params = paper_params()
+    first = build_paper_correction_point_plan(
+        params,
+        None,
+        (0.0, 0.0, math.radians(160.0)),
+        parking_yaw_deg=180.0,
+        arc_ratio_min=1.0,
+        arc_ratio_max=3.0,
+        arc_ratio_step=0.25,
+        approach_search_max_m=3.0,
+    )
+    second = build_paper_correction_point_plan(
+        params,
+        None,
+        (0.0, 0.0, math.radians(200.0)),
+        parking_yaw_deg=180.0,
+        arc_ratio_min=1.0,
+        arc_ratio_max=3.0,
+        arc_ratio_step=0.25,
+        approach_search_max_m=3.0,
+    )
+
+    first_goal = first[0]["goal_world"]
+    second_goal = second[0]["goal_world"]
+    assert math.isclose(first_goal["x"], second_goal["x"], abs_tol=1e-10)
+    assert math.isclose(first_goal["y"], second_goal["y"], abs_tol=1e-10)
+    assert math.isclose(first_goal["x"], -0.65, abs_tol=1e-8)
+    assert math.isclose(first_goal["y"], 0.60, abs_tol=1e-8)
+
+
+def test_paper_planner_drives_straight_on_initial_heading_then_ends_parallel_to_slot():
+    params = paper_params()
+    start_yaw = math.radians(160.0)
+    plan, path_x, path_y, path_yaw, search = build_paper_correction_point_plan(
+        params,
+        None,
+        (0.0, 0.0, start_yaw),
+        parking_yaw_deg=180.0,
+        arc_ratio_min=1.0,
+        arc_ratio_max=3.0,
+        arc_ratio_step=0.25,
+        approach_search_max_m=3.0,
+    )
+
+    assert plan["planning_mode"] == "paper_correction"
+    assert plan["first_segment_direction"] == "forward"
+    assert plan["maneuver_count"] == 2
+    assert plan["gear_change_s"] is not None
+    assert abs(plan["initial_yaw_error_deg"] + 20.0) < 1e-6
+
+    correction = plan["correction_point"]
+    dx = correction["world_x"] - path_x[0]
+    dy = correction["world_y"] - path_y[0]
+    lateral = -math.sin(start_yaw) * dx + math.cos(start_yaw) * dy
+    assert abs(lateral) < 0.002
+
+    correction_index = int(
+        np.argmin(
+            np.hypot(
+                path_x - correction["world_x"],
+                path_y - correction["world_y"],
+            )
+        )
+    )
+    assert correction_index > 0
+    assert np.allclose(path_yaw[:correction_index + 1], start_yaw, atol=1e-8)
+    assert np.allclose(plan["delta"][:correction_index + 1], 0.0, atol=1e-8)
+    assert plan["v"][correction_index - 1] > 0.0
+    assert math.isclose(float(plan["v"][correction_index]), 0.0, abs_tol=1e-12)
+    assert np.all(plan["v"][correction_index + 1:] < 0.0)
+
+    assert math.isclose(float(path_x[-1]), plan["goal_world"]["x"], abs_tol=0.005)
+    assert math.isclose(float(path_y[-1]), plan["goal_world"]["y"], abs_tol=0.005)
+    final_heading_error = math.atan2(
+        math.sin(float(path_yaw[-1]) - math.pi),
+        math.cos(float(path_yaw[-1]) - math.pi),
+    )
+    assert abs(final_heading_error) < math.radians(0.25)
+    assert plan["max_delta_deg"] <= params["delta_max_deg"] + 1e-6
+    assert plan["max_steering_rate_deg_s"] <= params["max_steering_rate_deg_s"] + 1e-6
+    assert search["collision_free"] >= 1
+
+
+def test_paper_planner_rejects_initial_heading_beyond_twenty_degrees():
+    params = paper_params()
+    try:
+        build_paper_correction_point_plan(
+            params,
+            None,
+            (0.0, 0.0, math.radians(157.0)),
+            parking_yaw_deg=180.0,
+            approach_search_max_m=3.0,
+        )
+    except ValueError as exc:
+        assert "within +/-20 deg" in str(exc)
+    else:
+        raise AssertionError("A 23 degree initial heading error must be rejected")
 
 
 def test_correction_point_reproduces_paper_example():
