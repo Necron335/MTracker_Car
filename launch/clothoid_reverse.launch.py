@@ -52,8 +52,8 @@ def generate_launch_description():
             "initial_yaw_deg",
             default_value="0.0",
             description=(
-                "Initial vehicle yaw relative to odom +X, in degrees; "
-                "vehicle must physically have this heading"
+                "Measured initial vehicle yaw relative to odom +X, in degrees; "
+                "used for odometry reset and must match the physical heading"
             ),
         ),
         DeclareLaunchArgument(
@@ -88,16 +88,16 @@ def generate_launch_description():
             "goal_x",
             default_value="1.75",
             description=(
-                "End point relative to the start in reverse-travel coordinates "
-                "(+X points backward)"
+                "End point relative to the start in the fixed parking frame; "
+                "+X points along the reverse direction of parking_yaw_deg"
             ),
         ),
         DeclareLaunchArgument(
             "goal_y",
             default_value="0.0",
             description=(
-                "End point lateral offset in reverse-travel coordinates "
-                "(+Y is left)"
+                "End point lateral offset in the fixed parking frame "
+                "(+Y is left when looking along its +X axis)"
             ),
         ),
         DeclareLaunchArgument("correction_clothoid_speed_mps", default_value="0.05"),
