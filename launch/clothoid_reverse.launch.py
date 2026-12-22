@@ -56,6 +56,15 @@ def generate_launch_description():
                 "vehicle must physically have this heading"
             ),
         ),
+        DeclareLaunchArgument(
+            "parking_yaw_deg",
+            default_value="180.0",
+            description=(
+                "Fixed desired vehicle heading parallel to the parking slot, "
+                "relative to odom +X. Goal coordinates are expressed in this "
+                "fixed parking frame, not in the measured vehicle frame."
+            ),
+        ),
         DeclareLaunchArgument("arc_ratio_search_min", default_value="1.00"),
         DeclareLaunchArgument("arc_ratio_search_max", default_value="3.00"),
         DeclareLaunchArgument("arc_ratio_search_step", default_value="0.25"),
@@ -156,6 +165,7 @@ def generate_launch_description():
                 "goal_x": _float_argument("goal_x"),
                 "goal_y": _float_argument("goal_y"),
                 "initial_yaw_deg": _float_argument("initial_yaw_deg"),
+                "parking_yaw_deg": _float_argument("parking_yaw_deg"),
                 "correction_clothoid_speed_mps": _float_argument(
                     "correction_clothoid_speed_mps"
                 ),
