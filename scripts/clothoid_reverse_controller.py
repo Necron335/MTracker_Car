@@ -36,7 +36,7 @@ from clothoid_planner import project_pose_to_path, wrap_angle
 from obstacle_aware_planner import (
     CorrectionPointPlanningError,
     load_obstacles,
-    build_correction_point_plan,
+    build_paper_correction_point_plan,
 )
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -59,6 +59,9 @@ class ClothoidReverseController(Node):
             "goal_x": 1.75,
             "goal_y": 0.0,
             "initial_yaw_deg": 0.0,
+            # Fixed orientation of the parking slot in odom.  Unlike
+            # initial_yaw_deg, this does not change with the vehicle pose.
+            "parking_yaw_deg": 180.0,
             "correction_clothoid_speed_mps": 0.05,
             "arcRatio": 1.0,
             # Obstacle map and automatic arc-ratio search.
@@ -668,10 +671,11 @@ class ClothoidReverseController(Node):
             path_y,
             path_theta,
             search_info,
-        ) = build_correction_point_plan(
+        ) = build_paper_correction_point_plan(
             self.params,
             self.obstacle_map,
             planning_pose,
+            parking_yaw_deg=float(self.params["parking_yaw_deg"]),
             arc_ratio_min=float(self.params["arc_ratio_search_min"]),
             arc_ratio_max=float(self.params["arc_ratio_search_max"]),
             arc_ratio_step=float(self.params["arc_ratio_search_step"]),
@@ -781,21 +785,19 @@ class ClothoidReverseController(Node):
                 )
                 correction_side = approach.get("side", "unknown")
                 response.message = (
-                    "Direct reverse path was infeasible; adaptive "
-                    "correction-point fallback ready (no motion command sent): "
-                    f"correction point is {correction_side} at "
+                    "Paper correction-point plan ready (no motion command sent): "
+                    f"initial heading error="
+                    f"{self.plan['initial_yaw_error_deg']:+.1f} deg, "
+                    f"parking yaw={self.plan['parking_yaw_deg']:.1f} deg, "
+                    f"correction point {correction_side} at "
                     f"({approach['world_x']:.3f}, "
                     f"{approach['world_y']:.3f}) m, "
-                    f"offset from start=("
-                    f"{approach['offset_from_start_x_m']:.3f}, "
-                    f"{approach['offset_from_start_y_m']:.3f}) m, "
                     f"first segment is {first_segment_description}, "
                     f"manoeuvres={self.plan['maneuver_count']}, "
-                    f"start-to-correction={self.plan['approach_length']:.2f} m, "
-                    f"correction-to-goal="
-                    f"{self.plan['correction_to_goal_length']:.2f} m, "
-                    f"arcRatio={self.plan['arcRatio']:.2f}, "
-                    f"safe fallback candidates={search_info['collision_free']}/"
+                    f"straight approach={self.plan['approach_length']:.2f} m, "
+                    f"clothoid connector={self.plan['correction_to_goal_length']:.2f} m, "
+                    f"arcRatio seed={self.plan['arcRatio']:.2f}, "
+                    f"collision-free candidates={search_info['collision_free']}/"
                     f"{search_info['candidates_tested']}"
                 )
             self._status(response.message)
@@ -899,7 +901,7 @@ class ClothoidReverseController(Node):
                 selected_description = "Direct one-manoeuvre reverse plan"
                 approach_description = ""
             else:
-                selected_description = "Straight correction-point fallback plan"
+                selected_description = "Paper-based correction-point plan"
                 approach = self.plan["correction_point"]
                 approach_description = (
                     f"approach={approach['world_x']:.3f},"
@@ -909,12 +911,14 @@ class ClothoidReverseController(Node):
                 f"{selected_description} selected: "
                 f"manoeuvres={self.plan['maneuver_count']}, "
                 f"{approach_description}"
-                f"arcRatio={self.plan['arcRatio']:.2f}, "
+                f"initial heading error={self.plan.get('initial_yaw_error_deg', 0.0):+.1f} deg, "
+                f"parking yaw={self.plan.get('parking_yaw_deg', 0.0):.1f} deg, "
+                f"arcRatio seed={self.plan['arcRatio']:.2f}, "
                 f"length={self.path_length:.2f} m, "
                 f"safe candidates={search_info['collision_free']}/"
                 f"{search_info['candidates_tested']}, "
                 f"first direction={self.plan['first_segment_direction']}, "
-                f"clothoid reverse speed={-self.constant_speed:.2f} m/s"
+                f"clothoid reverse speed={-float(self.plan['constant_speed_mps']):.2f} m/s"
             )
             self._status(response.message)
         except ValueError as exc:
@@ -1238,10 +1242,17 @@ class ClothoidReverseController(Node):
         _signed_cross_track_from_segment().
         """
         steering_ff = float(np.interp(self.current_s, self.s, self.plan["delta"]))
+        planned_speed = float(
+            np.interp(self.current_s, self.s, np.asarray(self.plan["v"], dtype=float))
+        )
         if self.gear_change_pending and not self.gear_change_done:
-            speed = self.constant_speed
+            # Only the forward straight approach is active before the
+            # confirmed stop at the correction point.
+            speed = max(0.0, planned_speed)
         else:
-            speed = -self.constant_speed
+            # After the gear change, or for a one-manoeuvre reverse approach,
+            # the planned profile is strictly nonpositive.
+            speed = min(0.0, planned_speed)
 
         cross_track = self.signed_cross_track_error
         if abs(cross_track) < float(self.params["cross_track_deadband_m"]):

@@ -14,6 +14,7 @@ from clothoid_planner import (
     build_plan,
     calculate_double_clothoid_params,
     transform_plan_to_pose,
+    compute_correction_point,
 )
 
 
@@ -473,6 +474,759 @@ def _minimum_straight_approach_distance(
             f"Required correction-point distance exceeds {max_distance:.2f} m"
         )
     return float(result)
+
+
+
+
+def _integrate_two_sequence_clothoid(
+    radius: float,
+    clothoid_length: float,
+    arc_first: float,
+    arc_second: float,
+    turn_sign: int,
+    sample_step: float,
+):
+    """Integrate two C-A-C sequences with opposite curvature signs.
+
+    Curvature is linear on each clothoid, constant on each circular arc, and
+    zero at both ends and at the junction between the two sequences.  The
+    difference between the two arc lengths sets the net heading change.
+    """
+    if radius <= 0.0 or clothoid_length <= 0.0 or sample_step <= 0.0:
+        raise ValueError("Clothoid radius, length and sample step must be positive")
+    if arc_first < -1e-10 or arc_second < -1e-10:
+        raise ValueError("Clothoid arc lengths must be nonnegative")
+    if turn_sign not in (-1, 1):
+        raise ValueError("turn_sign must be -1 or +1")
+
+    x_values = [0.0]
+    y_values = [0.0]
+    theta_values = [0.0]
+    curvature_values = [0.0]
+    distance_values = [0.0]
+
+    x = 0.0
+    y = 0.0
+    theta = 0.0
+    travelled = 0.0
+    peak = float(turn_sign) / float(radius)
+    phases = (
+        (0.0, peak, clothoid_length),
+        (peak, peak, arc_first),
+        (peak, 0.0, clothoid_length),
+        (0.0, -peak, clothoid_length),
+        (-peak, -peak, arc_second),
+        (-peak, 0.0, clothoid_length),
+    )
+
+    for curvature_start, curvature_end, phase_length in phases:
+        if phase_length <= 1e-10:
+            continue
+        count = max(1, int(math.ceil(phase_length / sample_step)))
+        step = float(phase_length) / count
+        for index in range(count):
+            fraction_mid = (index + 0.5) / count
+            curvature_mid = curvature_start + (
+                curvature_end - curvature_start
+            ) * fraction_mid
+            theta_mid = theta + 0.5 * curvature_mid * step
+            x += math.cos(theta_mid) * step
+            y += math.sin(theta_mid) * step
+            theta += curvature_mid * step
+            travelled += step
+
+            fraction_end = (index + 1.0) / count
+            curvature_end_sample = curvature_start + (
+                curvature_end - curvature_start
+            ) * fraction_end
+            x_values.append(x)
+            y_values.append(y)
+            theta_values.append(theta)
+            curvature_values.append(curvature_end_sample)
+            distance_values.append(travelled)
+
+    return (
+        np.asarray(x_values, dtype=float),
+        np.asarray(y_values, dtype=float),
+        np.asarray(theta_values, dtype=float),
+        np.asarray(curvature_values, dtype=float),
+        np.asarray(distance_values, dtype=float),
+    )
+
+
+def build_paper_correction_point_plan(
+    params: dict[str, Any],
+    obstacle_map: dict[str, Any] | None,
+    start_pose: tuple[float, float, float],
+    parking_yaw_deg: float,
+    arc_ratio_min: float = 1.00,
+    arc_ratio_max: float = 3.00,
+    arc_ratio_step: float = 0.25,
+    vehicle_length: float = 0.29,
+    vehicle_width: float = 0.22,
+    rear_offset: float = 0.035,
+    clearance: float = 0.005,
+    sample_step: float = 0.01,
+    approach_search_max_m: float = 3.0,
+    correction_radius_margin: float = 1.05,
+):
+    """Build the paper-style straight approach and two-sequence clothoid.
+
+    goal_x/goal_y are expressed in a fixed parking frame whose +X is the
+    reverse direction of the desired final vehicle heading.  The frame is
+    rotated by parking_yaw_deg, never by the measured initial vehicle yaw.
+    The destination therefore remains fixed when the starting vehicle yaw
+    varies.
+
+    Equations (22)-(26) of the cited paper calculate the correction point in
+    the goal-centred frame.  A short one-dimensional refinement moves that
+    point only along the initial vehicle heading, compensating for the
+    discretized curvature integration while keeping the straight approach.
+    Two opposite-sign C-A-C sequences then connect the correction point to
+    the fixed goal and satisfy both endpoint headings.
+    """
+    numeric = (
+        parking_yaw_deg,
+        arc_ratio_min,
+        arc_ratio_max,
+        arc_ratio_step,
+        vehicle_length,
+        vehicle_width,
+        rear_offset,
+        clearance,
+        sample_step,
+        approach_search_max_m,
+        correction_radius_margin,
+    )
+    if not all(math.isfinite(float(value)) for value in numeric):
+        raise ValueError("Parking-frame planner parameters must be finite")
+    if arc_ratio_min <= 0.0 or arc_ratio_max < arc_ratio_min or arc_ratio_step <= 0.0:
+        raise ValueError("Invalid arc-ratio search range")
+    if not math.isclose(
+        (arc_ratio_max - arc_ratio_min) / arc_ratio_step,
+        round((arc_ratio_max - arc_ratio_min) / arc_ratio_step),
+        abs_tol=1e-8,
+    ):
+        raise ValueError("Arc-ratio range must be divisible by the search step")
+    if vehicle_length <= 0.0 or vehicle_width <= 0.0:
+        raise ValueError("Vehicle dimensions must be positive")
+    if not 0.0 <= rear_offset < vehicle_length:
+        raise ValueError("rear axle offset must be in [0, vehicle_length)")
+    if clearance < 0.0 or sample_step <= 0.0:
+        raise ValueError("Collision clearance must be nonnegative and sample step positive")
+    if approach_search_max_m <= 0.0 or correction_radius_margin < 1.0:
+        raise ValueError("Invalid correction-point distance or radius margin")
+    if obstacle_map is not None and obstacle_map.get("frame_id") is None:
+        raise ValueError("Obstacle map has no frame_id")
+
+    px, py, initial_yaw = (float(value) for value in start_pose)
+    goal_x = float(params.get("goal_x", 1.75))
+    goal_y = float(params.get("goal_y", 0.0))
+    parking_yaw = math.radians(float(parking_yaw_deg))
+    initial_yaw_error = math.atan2(
+        math.sin(initial_yaw - parking_yaw),
+        math.cos(initial_yaw - parking_yaw),
+    )
+    initial_yaw_error_deg = math.degrees(initial_yaw_error)
+    if abs(initial_yaw_error_deg) > 20.0 + 1e-8:
+        raise ValueError(
+            "Initial heading relative to parking direction must be within "
+            f"+/-20 deg; measured difference is {initial_yaw_error_deg:+.2f} deg"
+        )
+
+    ds = float(params["ds"])
+    speed = float(params["constant_speed_mps"])
+    curve_speed = float(
+        params.get("correction_clothoid_speed_mps", speed)
+    )
+    wheelbase = float(params["wheelbase"])
+    delta_limit_deg = float(params["delta_max_deg"])
+    steering_rate_limit_deg_s = float(
+        params.get("max_steering_rate_deg_s", 45.0)
+    )
+    if not all(
+        math.isfinite(value)
+        for value in (
+            px, py, initial_yaw, goal_x, goal_y, parking_yaw, ds, speed,
+            curve_speed, wheelbase, delta_limit_deg, steering_rate_limit_deg_s,
+        )
+    ):
+        raise ValueError("Parking goal, pose and vehicle parameters must be finite")
+    if ds <= 0.0 or speed <= 0.0 or curve_speed <= 0.0 or wheelbase <= 0.0:
+        raise ValueError("Sampling distance, speeds and wheelbase must be positive")
+    if not 0.0 < delta_limit_deg < 45.0 or steering_rate_limit_deg_s <= 0.0:
+        raise ValueError("Invalid steering angle or steering-rate limit")
+
+    # The parking-frame basis is fixed by the desired final heading.
+    # +X in goal_x/goal_y is the vehicle's reverse-travel direction.
+    reverse_heading = parking_yaw + math.pi
+    reverse_cos = math.cos(reverse_heading)
+    reverse_sin = math.sin(reverse_heading)
+    goal_world = (
+        px + reverse_cos * goal_x - reverse_sin * goal_y,
+        py + reverse_sin * goal_x + reverse_cos * goal_y,
+    )
+
+    # In a goal-centred frame whose +X is the desired final body heading,
+    # the initial rear axle has coordinates (goal_x, goal_y).
+    correction = compute_correction_point(
+        initial_x=goal_x,
+        initial_y=goal_y,
+        initial_yaw=initial_yaw_error,
+        wheelbase=wheelbase,
+        delta_max_deg=delta_limit_deg,
+        clothoid_speed_mps=curve_speed,
+        max_steering_rate_deg_s=steering_rate_limit_deg_s,
+    )
+    paper_correction = np.array(
+        [float(correction["correction_x"]), float(correction["correction_y"])],
+        dtype=float,
+    )
+    start_in_parking_frame = np.array([goal_x, goal_y], dtype=float)
+    body_heading = np.array(
+        [math.cos(initial_yaw_error), math.sin(initial_yaw_error)],
+        dtype=float,
+    )
+    paper_offset = paper_correction - start_in_parking_frame
+    paper_distance = float(np.dot(paper_offset, body_heading))
+    paper_cross_track = float(
+        -body_heading[1] * paper_offset[0]
+        + body_heading[0] * paper_offset[1]
+    )
+    if abs(paper_cross_track) > 0.002:
+        raise ValueError(
+            "Article correction point is not on the initial straight approach "
+            f"(cross-track={paper_cross_track:.4f} m)"
+        )
+    if abs(paper_distance) > approach_search_max_m:
+        raise ValueError(
+            f"Paper correction point requires {abs(paper_distance):.2f} m "
+            f"of straight approach, exceeding approach_search_max_m="
+            f"{approach_search_max_m:.2f} m"
+        )
+
+    minimum_radius = wheelbase / math.tan(math.radians(delta_limit_deg))
+    radius = minimum_radius * correction_radius_margin
+    clothoid_length = float(correction["Lmin"])
+    if clothoid_length <= 0.0:
+        raise ValueError("Paper calculation returned a nonpositive clothoid length")
+
+    # The complete path starts at the real rear axle and ends at the fixed
+    # parking goal.  Search each configured arcRatio as a deterministic
+    # initial guess for the free arc length; the shooting correction solves
+    # the exact endpoint while preserving the paper-derived correction line.
+    ratios = [
+        round(
+            arc_ratio_min + index * arc_ratio_step,
+            8,
+        )
+        for index in range(
+            int(round((arc_ratio_max - arc_ratio_min) / arc_ratio_step)) + 1
+        )
+    ]
+    rectangles = obstacle_map["rectangles"] if obstacle_map is not None else []
+    direction_parking = math.atan2(math.sin(initial_yaw_error), math.cos(initial_yaw_error))
+    heading_change = -direction_parking
+    turn_signs = (1, -1)
+
+    def target_in_reverse_frame(distance: float) -> np.ndarray:
+        correction_xy = (
+            start_in_parking_frame
+            + float(distance) * body_heading
+        )
+        dx = -float(correction_xy[0])
+        dy = -float(correction_xy[1])
+        reverse_start_yaw = initial_yaw_error + math.pi
+        cosine = math.cos(reverse_start_yaw)
+        sine = math.sin(reverse_start_yaw)
+        return np.array(
+            [cosine * dx + sine * dy, -sine * dx + cosine * dy],
+            dtype=float,
+        )
+
+    def make_curve(base_arc: float, turn_sign: int):
+        arc_difference = heading_change * radius / float(turn_sign)
+        arc_first = base_arc + max(0.0, arc_difference)
+        arc_second = base_arc + max(0.0, -arc_difference)
+        return _integrate_two_sequence_clothoid(
+            radius,
+            clothoid_length,
+            arc_first,
+            arc_second,
+            turn_sign,
+            ds,
+        ), arc_first, arc_second
+
+    def solve_for_seed(
+        start_distance: float,
+        start_base_arc: float,
+        turn_sign: int,
+    ):
+        distance = float(start_distance)
+        base_arc = max(0.0, float(start_base_arc))
+        distance_low = max(-approach_search_max_m, paper_distance - 0.30)
+        distance_high = min(approach_search_max_m, paper_distance + 0.30)
+        base_high = max(3.0, 4.0 * abs(paper_distance))
+        distance = min(distance_high, max(distance_low, distance))
+        base_arc = min(base_high, base_arc)
+
+        def evaluate(candidate_distance: float, candidate_base: float):
+            target = target_in_reverse_frame(candidate_distance)
+            curve, arc_first, arc_second = make_curve(candidate_base, turn_sign)
+            x_local, y_local = curve[0], curve[1]
+            residual = np.array(
+                [float(x_local[-1]) - target[0], float(y_local[-1]) - target[1]],
+                dtype=float,
+            )
+            return residual, curve, arc_first, arc_second
+
+        for _ in range(45):
+            residual, curve, arc_first, arc_second = evaluate(distance, base_arc)
+            norm = float(np.linalg.norm(residual))
+            if norm <= 0.002:
+                return (
+                    distance,
+                    base_arc,
+                    curve,
+                    arc_first,
+                    arc_second,
+                    norm,
+                )
+
+            distance_step = 1e-4
+            base_step = 1e-4
+            residual_distance, _, _, _ = evaluate(
+                min(distance_high, distance + distance_step), base_arc
+            )
+            actual_distance_step = min(distance_high, distance + distance_step) - distance
+            residual_base, _, _, _ = evaluate(
+                distance, min(base_high, base_arc + base_step)
+            )
+            actual_base_step = min(base_high, base_arc + base_step) - base_arc
+            if actual_distance_step <= 1e-12 or actual_base_step <= 1e-12:
+                return None
+            jacobian = np.column_stack(
+                (
+                    (residual_distance - residual) / actual_distance_step,
+                    (residual_base - residual) / actual_base_step,
+                )
+            )
+            try:
+                step_vector = np.linalg.lstsq(
+                    jacobian, -residual, rcond=None
+                )[0]
+            except np.linalg.LinAlgError:
+                return None
+
+            improved = False
+            for scale in (1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125):
+                next_distance = distance + scale * float(step_vector[0])
+                next_base = base_arc + scale * float(step_vector[1])
+                if not (
+                    distance_low <= next_distance <= distance_high
+                    and 0.0 <= next_base <= base_high
+                ):
+                    continue
+                next_residual, _, _, _ = evaluate(next_distance, next_base)
+                if float(np.linalg.norm(next_residual)) < norm:
+                    distance = next_distance
+                    base_arc = next_base
+                    improved = True
+                    break
+            if not improved:
+                return None
+        return None
+
+    feasible = []
+    diagnostic_paths = []
+    geometry_rejections = []
+    rejected_collision = 0
+    rejected_rate = 0
+    rejected_steering = 0
+    first_collision = None
+    candidates_tested = 0
+    solved_keys = set()
+    for ratio in ratios:
+        # Keep the ratio search fast and deterministic.  Different seeds help
+        # the shooting solver converge to distinct valid branches.
+        base_seeds = (
+            max(ds, clothoid_length * float(ratio)),
+            max(ds, 0.25 * abs(paper_distance)),
+            max(ds, 0.50 * abs(paper_distance)),
+        )
+        for turn_sign in turn_signs:
+            for base_seed in base_seeds:
+                solution = solve_for_seed(
+                    paper_distance,
+                    base_seed,
+                    turn_sign,
+                )
+                if solution is None:
+                    continue
+                (
+                    signed_approach,
+                    base_arc,
+                    curve,
+                    arc_first,
+                    arc_second,
+                    endpoint_residual,
+                ) = solution
+                candidates_tested += 1
+
+                # Deduplicate converged shooting solutions from the
+                # different arc-ratio initial guesses.
+                solution_key = (
+                    round(signed_approach, 3),
+                    round(base_arc, 3),
+                    int(turn_sign),
+                )
+                if solution_key in solved_keys:
+                    continue
+                solved_keys.add(solution_key)
+
+                curve_x, curve_y, curve_theta, curve_kappa, curve_s = curve
+                correction_local = (
+                    start_in_parking_frame
+                    + signed_approach * body_heading
+                )
+                parking_cos = math.cos(parking_yaw)
+                parking_sin = math.sin(parking_yaw)
+                correction_world = (
+                    goal_world[0]
+                    + parking_cos * float(correction_local[0])
+                    - parking_sin * float(correction_local[1]),
+                    goal_world[1]
+                    + parking_sin * float(correction_local[0])
+                    + parking_cos * float(correction_local[1]),
+                )
+                along_world_x = correction_world[0] - px
+                along_world_y = correction_world[1] - py
+                actual_approach_distance = math.hypot(
+                    along_world_x, along_world_y
+                )
+                if actual_approach_distance <= 0.01:
+                    geometry_rejections.append(
+                        {
+                            "arc_ratio": float(ratio),
+                            "reason": "Correction point is too close to the start pose",
+                        }
+                    )
+                    continue
+
+                projection = (
+                    along_world_x * math.cos(initial_yaw)
+                    + along_world_y * math.sin(initial_yaw)
+                )
+                lateral = (
+                    -along_world_x * math.sin(initial_yaw)
+                    + along_world_y * math.cos(initial_yaw)
+                )
+                if (
+                    abs(lateral) > 0.002
+                    or abs(projection - signed_approach) > 0.002
+                ):
+                    geometry_rejections.append(
+                        {
+                            "arc_ratio": float(ratio),
+                            "reason": (
+                                "Refined correction point left the initial "
+                                "straight-approach line"
+                            ),
+                        }
+                    )
+                    continue
+
+                # Transform the solved curve from the reverse-travel frame
+                # into odom.  Its initial body yaw is the measured robot yaw;
+                # its final body yaw is parking_yaw_deg.
+                reverse_world_yaw = initial_yaw + math.pi
+                reverse_cos = math.cos(reverse_world_yaw)
+                reverse_sin = math.sin(reverse_world_yaw)
+                curve_world_x = (
+                    correction_world[0]
+                    + reverse_cos * curve_x
+                    - reverse_sin * curve_y
+                )
+                curve_world_y = (
+                    correction_world[1]
+                    + reverse_sin * curve_x
+                    + reverse_cos * curve_y
+                )
+                curve_world_yaw = initial_yaw + curve_theta
+                yaw_turns = round(
+                    (parking_yaw - float(curve_world_yaw[-1]))
+                    / (2.0 * math.pi)
+                )
+                curve_world_yaw = curve_world_yaw + yaw_turns * 2.0 * math.pi
+
+                straight_count = max(
+                    2, int(math.ceil(actual_approach_distance / ds))
+                )
+                straight_s = np.linspace(
+                    0.0, actual_approach_distance, straight_count + 1
+                )
+                straight_x = px + (
+                    straight_s * math.cos(initial_yaw)
+                    * (1.0 if projection >= 0.0 else -1.0)
+                )
+                straight_y = py + (
+                    straight_s * math.sin(initial_yaw)
+                    * (1.0 if projection >= 0.0 else -1.0)
+                )
+                straight_yaw = np.full_like(
+                    straight_s, initial_yaw, dtype=float
+                )
+
+                path_x = np.concatenate(
+                    (straight_x, np.asarray(curve_world_x)[1:])
+                )
+                path_y = np.concatenate(
+                    (straight_y, np.asarray(curve_world_y)[1:])
+                )
+                path_yaw = np.concatenate(
+                    (straight_yaw, np.asarray(curve_world_yaw)[1:])
+                )
+                path_s = np.concatenate(
+                    (straight_s, actual_approach_distance + curve_s[1:])
+                )
+
+                curve_delta = -np.arctan(wheelbase * curve_kappa)
+                delta = np.concatenate(
+                    (np.zeros(len(straight_s), dtype=float), curve_delta[1:])
+                )
+                kappa = np.concatenate(
+                    (np.zeros(len(straight_s), dtype=float), curve_kappa[1:])
+                )
+                delta_ds = np.gradient(delta, path_s)
+                rate_deg_s = math.degrees(
+                    float(np.max(np.abs(delta_ds)))
+                    * curve_speed
+                )
+                max_delta_deg = math.degrees(
+                    float(np.max(np.abs(delta)))
+                )
+
+                endpoint_error = math.hypot(
+                    float(path_x[-1]) - goal_world[0],
+                    float(path_y[-1]) - goal_world[1],
+                )
+                heading_error = abs(
+                    math.atan2(
+                        math.sin(float(path_yaw[-1]) - parking_yaw),
+                        math.cos(float(path_yaw[-1]) - parking_yaw),
+                    )
+                )
+                if endpoint_error > 0.005 or heading_error > math.radians(0.25):
+                    geometry_rejections.append(
+                        {
+                            "arc_ratio": float(ratio),
+                            "reason": (
+                                f"Connector endpoint mismatch: position="
+                                f"{endpoint_error:.4f} m, heading="
+                                f"{math.degrees(heading_error):.3f} deg"
+                            ),
+                        }
+                    )
+                    continue
+
+                steering_violation = (
+                    max_delta_deg > delta_limit_deg + 1e-6
+                    or radius + 1e-9 < minimum_radius * correction_radius_margin
+                )
+                rate_violation = rate_deg_s > steering_rate_limit_deg_s + 1e-6
+                collision = (
+                    _first_collision(
+                        path_x,
+                        path_y,
+                        path_yaw,
+                        rectangles,
+                        vehicle_length,
+                        vehicle_width,
+                        rear_offset,
+                        clearance,
+                        sample_step,
+                    )
+                    if rectangles
+                    else None
+                )
+                if collision is not None and first_collision is None:
+                    first_collision = collision
+                rejected_collision += int(collision is not None)
+                rejected_steering += int(steering_violation)
+                rejected_rate += int(rate_violation)
+
+                if collision is not None or steering_violation or rate_violation:
+                    if collision is not None and (steering_violation or rate_violation):
+                        reason_code = "steering_and_collision"
+                    elif collision is not None:
+                        reason_code = "collision"
+                    else:
+                        reason_code = "steering_limit"
+                    reason_parts = []
+                    if collision is not None:
+                        reason_parts.append(
+                            f"collision with {collision['obstacle']}"
+                        )
+                    if steering_violation:
+                        reason_parts.append(
+                            f"steering {max_delta_deg:.2f} deg "
+                            f"(limit {delta_limit_deg:.2f} deg)"
+                        )
+                    if rate_violation:
+                        reason_parts.append(
+                            f"steering rate {rate_deg_s:.2f} deg/s "
+                            f"(limit {steering_rate_limit_deg_s:.2f} deg/s)"
+                        )
+                    diagnostic_paths.append(
+                        {
+                            "arc_ratio": float(ratio),
+                            "mode": "paper_correction",
+                            "x": np.asarray(path_x, dtype=float).copy(),
+                            "y": np.asarray(path_y, dtype=float).copy(),
+                            "reason_code": reason_code,
+                            "reason": "; ".join(reason_parts),
+                            "r_min": float(radius),
+                            "r_min_allowed": float(minimum_radius),
+                            "max_delta_deg": float(max_delta_deg),
+                            "delta_limit_deg": float(delta_limit_deg),
+                            "max_steering_rate_deg_s": float(rate_deg_s),
+                            "steering_rate_limit_deg_s": float(
+                                steering_rate_limit_deg_s
+                            ),
+                            "collision": collision,
+                        }
+                    )
+                    continue
+
+                forward_approach = projection > 0.0
+                speed_profile = np.full(
+                    len(path_s), -curve_speed, dtype=float
+                )
+                if forward_approach:
+                    speed_profile[:len(straight_s)] = speed
+                    speed_profile[len(straight_s) - 1] = 0.0
+                else:
+                    speed_profile[:len(straight_s)] = -speed
+                plan = {
+                    "planning_mode": "paper_correction",
+                    "s": path_s,
+                    "x": path_x,
+                    "y": path_y,
+                    "theta": path_yaw,
+                    "theta_path": path_yaw - math.pi,
+                    "kappa": kappa,
+                    "delta": delta,
+                    "delta_ds": delta_ds,
+                    "v": speed_profile,
+                    "length": float(path_s[-1]),
+                    "end_x": float(goal_x),
+                    "end_y": float(goal_y),
+                    "endpoint_error": float(endpoint_error),
+                    "Rmin": float(radius),
+                    "Rmin_allowed": float(minimum_radius),
+                    "Lmin": float(clothoid_length),
+                    "Larc_first": float(arc_first),
+                    "Larc_second": float(arc_second),
+                    "max_delta_deg": float(max_delta_deg),
+                    "max_steering_rate_deg_s": float(rate_deg_s),
+                    "constant_speed_mps": float(curve_speed),
+                    "approach_speed_mps": float(speed),
+                    "arcRatio": float(ratio),
+                    "parking_yaw_deg": float(parking_yaw_deg),
+                    "initial_yaw_error_deg": float(initial_yaw_error_deg),
+                    "correction_point": {
+                        "correction_x": float(correction_local[0]),
+                        "correction_y": float(correction_local[1]),
+                        "paper_correction_x": float(paper_correction[0]),
+                        "paper_correction_y": float(paper_correction[1]),
+                        "world_x": float(correction_world[0]),
+                        "world_y": float(correction_world[1]),
+                        "offset_from_start_x_m": float(along_world_x),
+                        "offset_from_start_y_m": float(along_world_y),
+                        "offset_from_goal_x": float(correction_world[0] - goal_world[0]),
+                        "offset_from_goal_y": float(correction_world[1] - goal_world[1]),
+                        "paper_refinement_m": float(signed_approach - paper_distance),
+                        "side": "ahead" if forward_approach else "behind",
+                    },
+                    "goal_world": {
+                        "x": float(goal_world[0]),
+                        "y": float(goal_world[1]),
+                    },
+                    "straight_length": float(actual_approach_distance),
+                    "approach_length": float(actual_approach_distance),
+                    "correction_to_goal_length": float(curve_s[-1]),
+                    "gear_change_s": (
+                        float(actual_approach_distance)
+                        if forward_approach else None
+                    ),
+                    "maneuver_count": 2 if forward_approach else 1,
+                    "first_segment_direction": (
+                        "forward" if forward_approach else "reverse"
+                    ),
+                    "r_min_first": math.inf,
+                    "r_min_second": float(radius),
+                    "collision_search": {},
+                }
+                feasible.append(
+                    (
+                        float(path_s[-1]),
+                        float(ratio),
+                        plan,
+                        path_x,
+                        path_y,
+                        path_yaw,
+                    )
+                )
+
+    if not feasible:
+        first_collision_text = ""
+        if first_collision is not None:
+            first_collision_text = (
+                f"; first collision with {first_collision['obstacle']} "
+                f"near ({first_collision['x']:.3f}, {first_collision['y']:.3f}) m"
+            )
+        summary = (
+            f"No executable paper correction-point path: "
+            f"arcRatio seeds={len(ratios)}, solved candidates={candidates_tested}, "
+            f"geometric rejects={len(geometry_rejections)}, "
+            f"steering failures={rejected_steering}, rate failures={rejected_rate}, "
+            f"collisions={rejected_collision}{first_collision_text}"
+        )
+        raise CorrectionPointPlanningError(
+            summary,
+            diagnostic_paths,
+            geometry_rejections,
+            (
+                float(goal_world[0] + math.cos(parking_yaw) * paper_correction[0]
+                      - math.sin(parking_yaw) * paper_correction[1]),
+                float(goal_world[1] + math.sin(parking_yaw) * paper_correction[0]
+                      + math.cos(parking_yaw) * paper_correction[1]),
+            ),
+            (float(goal_world[0]), float(goal_world[1])),
+        )
+
+    feasible.sort(key=lambda item: (item[0], item[1]))
+    _, selected_ratio, selected_plan, path_x, path_y, path_yaw = feasible[0]
+    search_info = {
+        "planning_mode": "paper_correction",
+        "candidates_tested": int(candidates_tested),
+        "collision_free": len(feasible),
+        "selected_arc_ratio": float(selected_ratio),
+        "selected_length_m": float(selected_plan["length"]),
+        "initial_yaw_error_deg": float(initial_yaw_error_deg),
+        "paper_correction_point": {
+            "x": float(paper_correction[0]),
+            "y": float(paper_correction[1]),
+        },
+        "refined_approach_m": float(
+            selected_plan["correction_point"]["offset_from_start_x_m"]
+            * math.cos(initial_yaw)
+            + selected_plan["correction_point"]["offset_from_start_y_m"]
+            * math.sin(initial_yaw)
+        ),
+    }
+    selected_plan["collision_search"] = search_info
+    return selected_plan, path_x, path_y, path_yaw, search_info
 
 
 def build_correction_point_plan(

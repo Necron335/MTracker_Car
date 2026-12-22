@@ -52,8 +52,17 @@ def generate_launch_description():
             "initial_yaw_deg",
             default_value="0.0",
             description=(
-                "Initial vehicle yaw relative to odom +X, in degrees; "
-                "vehicle must physically have this heading"
+                "Measured initial vehicle yaw relative to odom +X, in degrees; "
+                "used for odometry reset and must match the physical heading"
+            ),
+        ),
+        DeclareLaunchArgument(
+            "parking_yaw_deg",
+            default_value="180.0",
+            description=(
+                "Fixed desired vehicle heading parallel to the parking slot, "
+                "relative to odom +X. Goal coordinates are expressed in this "
+                "fixed parking frame, not in the measured vehicle frame."
             ),
         ),
         DeclareLaunchArgument("arc_ratio_search_min", default_value="1.00"),
@@ -79,16 +88,16 @@ def generate_launch_description():
             "goal_x",
             default_value="1.75",
             description=(
-                "End point relative to the start in reverse-travel coordinates "
-                "(+X points backward)"
+                "End point relative to the start in the fixed parking frame; "
+                "+X points along the reverse direction of parking_yaw_deg"
             ),
         ),
         DeclareLaunchArgument(
             "goal_y",
             default_value="0.0",
             description=(
-                "End point lateral offset in reverse-travel coordinates "
-                "(+Y is left)"
+                "End point lateral offset in the fixed parking frame "
+                "(+Y is left when looking along its +X axis)"
             ),
         ),
         DeclareLaunchArgument("correction_clothoid_speed_mps", default_value="0.05"),
@@ -156,6 +165,7 @@ def generate_launch_description():
                 "goal_x": _float_argument("goal_x"),
                 "goal_y": _float_argument("goal_y"),
                 "initial_yaw_deg": _float_argument("initial_yaw_deg"),
+                "parking_yaw_deg": _float_argument("parking_yaw_deg"),
                 "correction_clothoid_speed_mps": _float_argument(
                     "correction_clothoid_speed_mps"
                 ),
