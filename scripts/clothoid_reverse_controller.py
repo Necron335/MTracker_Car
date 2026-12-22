@@ -901,7 +901,7 @@ class ClothoidReverseController(Node):
                 selected_description = "Direct one-manoeuvre reverse plan"
                 approach_description = ""
             else:
-                selected_description = "Straight correction-point fallback plan"
+                selected_description = "Paper-based correction-point plan"
                 approach = self.plan["correction_point"]
                 approach_description = (
                     f"approach={approach['world_x']:.3f},"
